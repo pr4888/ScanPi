@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import signal
 import time
 from pathlib import Path
@@ -13,6 +14,16 @@ from .config import ScanConfig
 from .db import ScanPiDB
 
 log = logging.getLogger("scanpi.trunking")
+
+# multi_rx logs the system identity once it locks the control channel, in
+# variants like:
+#   "nac=0x3a6 wacn=0xbee00 sysid=0x3a9"
+#   "TSBK0X3B osp_sys NAC 0x3a6 WACN 0xbee00 SYSID 0x3a9"
+# Capture any of NAC/WACN/SYSID independently so we don't need a single
+# canonical phrase.
+_NAC_RE   = re.compile(r"\bnac[=:\s]+0x([0-9a-f]+)", re.IGNORECASE)
+_WACN_RE  = re.compile(r"\bwacn[=:\s]+0x([0-9a-f]+)", re.IGNORECASE)
+_SYSID_RE = re.compile(r"\bsysid[=:\s]+0x([0-9a-f]+)", re.IGNORECASE)
 
 # Known P25 control channel bands (US)
 P25_BANDS = [
@@ -48,8 +59,15 @@ class TrunkingManager:
         log.warning("OP25 not installed — trunking unavailable. Install: https://github.com/boatbod/op25")
         return False
 
-    async def discover_control_channels(self) -> list[dict]:
-        """Scan P25 bands for control channels (always-transmitting, high duty cycle)."""
+    async def discover_control_channels(self, identify: bool = False,
+                                        identify_timeout: float = 30.0) -> list[dict]:
+        """Scan P25 bands for control channels (always-transmitting, high duty cycle).
+
+        identify: if True, after the cheap rtl_fm heuristic confirms a candidate,
+            run identify_p25_system() to learn NAC/WACN/SYSID. Adds up to
+            identify_timeout seconds per candidate. Stops at the first
+            fully-identified system in a band.
+        """
         discovered = []
 
         for band_start, band_end, band_name in P25_BANDS:
@@ -73,14 +91,27 @@ class TrunkingManager:
             for freq_info in candidates[:10]:
                 freq_hz = freq_info["freq_hz"]
                 is_control = await self._test_control_channel(freq_hz)
-                if is_control:
-                    discovered.append({
-                        "freq_hz": freq_hz,
-                        "freq_mhz": freq_hz / 1e6,
-                        "band": band_name,
-                        "power_db": freq_info.get("peak_power_db", -99),
-                    })
-                    log.info(f"P25 control channel candidate: {freq_hz/1e6:.4f} MHz ({band_name})")
+                if not is_control:
+                    continue
+                entry = {
+                    "freq_hz": freq_hz,
+                    "freq_mhz": freq_hz / 1e6,
+                    "band": band_name,
+                    "power_db": freq_info.get("peak_power_db", -99),
+                }
+                if identify:
+                    sys_id = await self.identify_p25_system(freq_hz, timeout=identify_timeout)
+                    if sys_id is None:
+                        # heuristic said CC but multi_rx couldn't pull system params
+                        # — likely a false positive (data link, paging, etc.). Skip.
+                        log.info(f"discarding {freq_hz/1e6:.5f} — heuristic-positive but no P25 system id")
+                        continue
+                    entry.update(sys_id)
+                discovered.append(entry)
+                log.info(f"P25 control channel: {freq_hz/1e6:.4f} MHz ({band_name})"
+                         + (f" nac={entry.get('nac')} wacn={entry.get('wacn')} sysid={entry.get('sysid')}" if identify else ""))
+                if identify:
+                    break  # one system per band is enough for a starter config
 
         return discovered
 
@@ -131,13 +162,102 @@ class TrunkingManager:
             log.debug(f"Control channel test failed for {freq_hz}: {e}")
             return False
 
-    def generate_op25_config(self, control_channels: list[dict],
-                             system_name: str = "Local") -> Path:
-        """Generate OP25 multi_rx config for discovered control channels."""
-        config = {
+    async def identify_p25_system(self, freq_hz: int, timeout: float = 30.0) -> dict | None:
+        """Probe a candidate control channel and read multi_rx output for NAC/WACN/SYSID.
+
+        Returns {"nac","wacn","sysid"} (each "0xNNN" hex strings) once all three
+        are seen, or None on timeout. Used to auto-identify a P25 system before
+        committing the freq to a long-running trunking config.
+        """
+        if not self._op25_dir:
+            if not self.detect_op25():
+                return None
+
+        # Minimal probe config: one freq, wildcard NAC so multi_rx accepts any
+        # network. The system-status broadcasts arrive on the control channel
+        # within a few seconds of lock.
+        probe_path = self._config_dir / "probe.json"
+        probe_cfg = self._build_multi_rx_config(
+            control_freqs_hz=[freq_hz],
+            system_name="Probe",
+            sysname_tag="probe",
+            nac="0", wacn="0", sysid="0",
+            tgid_tags_file=None,
+        )
+        probe_path.write_text(json.dumps(probe_cfg, indent=2))
+
+        cmd = ["python3", "-u", "multi_rx.py", "-v", "2", "-c", str(probe_path)]
+        log.info(f"identify_p25_system probing {freq_hz/1e6:.5f} MHz (timeout={timeout}s)")
+        proc = await asyncio.create_subprocess_exec(
+            *cmd, cwd=str(self._op25_dir),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+        )
+
+        found = {}
+        try:
+            async def _reader():
+                while not (("nac" in found) and ("wacn" in found) and ("sysid" in found)):
+                    line = await proc.stdout.readline()
+                    if not line:
+                        return
+                    text = line.decode(errors="replace")
+                    for key, rx in (("nac", _NAC_RE), ("wacn", _WACN_RE), ("sysid", _SYSID_RE)):
+                        if key not in found:
+                            m = rx.search(text)
+                            if m:
+                                found[key] = "0x" + m.group(1).lower()
+            await asyncio.wait_for(_reader(), timeout=timeout)
+        except asyncio.TimeoutError:
+            pass
+        finally:
+            proc.terminate()
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=3)
+            except asyncio.TimeoutError:
+                proc.kill()
+
+        if {"nac", "wacn", "sysid"}.issubset(found):
+            log.info(f"identified P25 system at {freq_hz/1e6:.5f}: {found}")
+            return found
+        log.info(f"could not identify P25 system at {freq_hz/1e6:.5f} (got {found})")
+        return None
+
+    def _build_multi_rx_config(self, *, control_freqs_hz: list[int],
+                               system_name: str, sysname_tag: str,
+                               nac: str, wacn: str, sysid: str,
+                               tgid_tags_file: str | None) -> dict:
+        """Return a multi_rx config dict matching the boatbod schema.
+
+        Shape mirrors clmrn_cfg.json (known-good on real CSWN P25 site): one
+        channel per system (NOT one channel per CC), with all control freqs
+        in trunking.chans[].control_channel_list.
+        """
+        control_list = ",".join(f"{f/1e6:.5f}" for f in control_freqs_hz)
+        gain = self.cfg.sdr_gain if self.cfg.sdr_gain != "auto" else "40"
+        return {
+            "channels": [{
+                "name": system_name,
+                "device": "sdr0",
+                "trunking_sysname": sysname_tag,
+                "meta_stream_name": "",
+                "demod_type": "cqpsk",
+                "cqpsk_tracking": True,
+                "tracking_threshold": 120,
+                "tracking_feedback": 0.75,
+                "destination": "udp://127.0.0.1:2345",
+                "excess_bw": 0.2,
+                "filter_type": "rc",
+                "if_rate": 24000,
+                "plot": "",
+                "symbol_rate": 4800,
+                "enable_analog": "off",
+                "blacklist": "",
+                "whitelist": "",
+                "crypt_keys": "",
+            }],
             "devices": [{
                 "args": f"rtl={self.cfg.sdr_device}",
-                "gains": f"LNA:{self.cfg.sdr_gain if self.cfg.sdr_gain != 'auto' else '40'}",
+                "gains": f"LNA:{gain}",
                 "gain_mode": False,
                 "name": "sdr0",
                 "offset": 0,
@@ -146,19 +266,58 @@ class TrunkingManager:
                 "usable_bw_pct": 0.85,
                 "tunable": True,
             }],
-            "channels": [{
-                "demod_type": "cqpsk",
-                "destination": f"udp://127.0.0.1:2345",
-                "filter_type": "rc",
-                "frequency": ch["freq_hz"],
-                "if_rate": 24000,
-                "name": f"{system_name}_{i}",
-                "phase2_tdma": False,
-                "source": "sdr0",
-                "trunked": True,
-            } for i, ch in enumerate(control_channels)],
+            "trunking": {
+                "module": "tk_p25.py",
+                "chans": [{
+                    "sysname": sysname_tag,
+                    "nac": nac,
+                    "wacn": wacn,
+                    "sysid": sysid,
+                    "control_channel_list": control_list,
+                    "tgid_tags_file": tgid_tags_file or "",
+                    "whitelist": "",
+                    "blacklist": "",
+                    "tdma_cc": False,
+                    "crypt_behavior": 2,
+                }],
+            },
+            "audio": {
+                "module": "sockaudio.py",
+                "instances": [{
+                    "instance_name": "audio0",
+                    "device_name": "null",
+                    "udp_port": 23456,
+                    "audio_gain": 1.0,
+                    "number_channels": 1,
+                }],
+            },
+            "terminal": {
+                "module": "terminal.py",
+                "terminal_type": "http:0.0.0.0:8081",
+            },
         }
 
+    def generate_op25_config(self, control_channels: list[dict],
+                             system_name: str = "Local",
+                             nac: str = "0", wacn: str = "0", sysid: str = "0") -> Path:
+        """Generate OP25 multi_rx config for discovered control channels.
+
+        control_channels: list of {"freq_hz": int, ...} dicts from
+            discover_control_channels(). All listed freqs go into one trunked
+            system's control_channel_list.
+        nac/wacn/sysid: hex-string identifiers ("0x3a6", etc). Pass "0" to let
+            multi_rx accept any system on the CC — only useful for one-shot
+            probing. For real long-running configs, run identify_p25_system()
+            first to learn them.
+        """
+        sysname_tag = re.sub(r"[^A-Za-z0-9_]+", "_", system_name) or "System"
+        config = self._build_multi_rx_config(
+            control_freqs_hz=[ch["freq_hz"] for ch in control_channels],
+            system_name=system_name,
+            sysname_tag=sysname_tag,
+            nac=nac, wacn=wacn, sysid=sysid,
+            tgid_tags_file="talkgroups.tsv",
+        )
         config_path = self._config_dir / "scanpi_trunking.json"
         config_path.write_text(json.dumps(config, indent=2))
 
@@ -171,7 +330,7 @@ class TrunkingManager:
                 "# Format: TGID<tab>TAG<tab>Description\n"
             )
 
-        log.info(f"OP25 config generated: {config_path}")
+        log.info(f"OP25 config generated: {config_path} (nac={nac} wacn={wacn} sysid={sysid})")
         return config_path
 
     async def start_op25(self, config_path: Path | None = None):
@@ -186,8 +345,8 @@ class TrunkingManager:
             return
 
         cmd = [
-            "python3", "multi_rx.py",
-            "-v", "1",
+            "python3", "-u", "multi_rx.py",
+            "-v", "2",
             "-c", str(config_path),
         ]
 
