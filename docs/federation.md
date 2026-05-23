@@ -46,10 +46,18 @@ reach each other on the LAN, they federate automatically:
   so loops are impossible. Topics are source-tagged
   (`scanpi/<source_host>/op25/call`, etc.), so a federated event always
   carries provenance.
-- **Federated dashboard.** The UI lists all known peers with live
-  activity summaries; clicking a peer drills into its tools without
-  proxying — the browser talks directly to the peer's `:8080` via
-  Tailscale/LAN.
+- **Federated dashboard with cross-peer links.** The UI lists all known
+  peers with live activity summaries. Every peer entry is a clickable
+  link to that peer's dashboard URL (the URL the peer advertised in its
+  mDNS TXT record — typically `http://<peer-host>:8080/` on LAN or
+  `http://<peer-host>.tailee501.ts.net:8080/` on Tailscale). Per-tool
+  links go to the specific tool on the peer (e.g., "Troop E on scanpi1"
+  → `http://scanpi1:8080/tools/op25/`). The browser talks directly to
+  the peer's `:8080` — no proxying — so the link works whether the
+  current pi is reachable or not, as long as the user's browser can
+  reach the peer. This is critical: a federated UI that depends on the
+  current pi to render the remote dashboard would violate the no-SPOF
+  rule.
 - **Transcription offload.** If any peer advertises `transcribe=whisper-medium`
   (typical for NUC, never for Pi), audio file refs from P25/GMRS calls
   are published with `wants_transcription=true`; the highest-capacity peer
@@ -103,7 +111,10 @@ network:
   (when present) keeps an aggregated copy for analytics, but pis never
   query the NUC to answer their own UI.
 - **No proxying.** The federated UI links to peer URLs directly; there
-  is no reverse-proxy layer on any ScanPi.
+  is no reverse-proxy layer on any ScanPi. Each peer must publish a
+  URL the user's browser can reach (LAN IP for local peers, Tailscale
+  MagicDNS name for remote). The pi rendering the federated UI does
+  not need to be reachable for the peer link to work.
 - **No required authentication between peers.** Tailscale ACL handles
   who can reach what; mosquitto is `allow_anonymous true` inside the
   trust zone. Adding TLS/auth is opt-in later, not a launch blocker.
