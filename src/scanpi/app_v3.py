@@ -21,6 +21,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 
 from .coordinator import SdrCoordinator
 from .federation import bridge as federation_bridge
+from .federation import correlator as federation_correlator
 from .federation import discovery as federation_discovery
 from .tools import Tool, ToolRegistry
 
@@ -1440,6 +1441,10 @@ def create_app(registry: ToolRegistry, coordinator: SdrCoordinator) -> FastAPI:
     # every failure here is logged and swallowed so the rest of scanpi-v3 keeps
     # running standalone if the LAN / zeroconf / /etc/mosquitto isn't available.
 
+    _bridge_task: dict = {"task": None}
+    _correlator_state: dict = {"correlator": None, "client": None,
+                                "prune_task": None}
+
     @app.get("/api/peers")
     def list_peers():
         """All currently-discovered scanpi peers on the LAN/Tailscale.
@@ -1456,9 +1461,40 @@ def create_app(registry: ToolRegistry, coordinator: SdrCoordinator) -> FastAPI:
             "count": len(peers),
             "discovery_running": federation_discovery.is_running(),
             "bridge_enabled": federation_bridge.enabled(),
+            "correlator_running": (
+                _correlator_state["correlator"] is not None
+                and _correlator_state["correlator"].is_running()
+            ),
         }
 
-    _bridge_task: dict = {"task": None}
+    @app.get("/api/federation/canonical_calls")
+    def canonical_calls(since_s: float = 300.0):
+        """Recent canonical (cross-node merged) P25 calls.
+
+        Each record contains the canonical_call summary plus the list of
+        per-node captures contributing to it. Returns an empty list when
+        the correlator isn't running — never 5xx.
+        """
+        c = _correlator_state["correlator"]
+        if c is None:
+            return {
+                "canonical_calls": [],
+                "count": 0,
+                "correlator_running": False,
+                "since_s": since_s,
+            }
+        try:
+            recs = c.recent_canonical(since_s=float(since_s))
+        except Exception:   # noqa: BLE001
+            log.exception("/api/federation/canonical_calls failed")
+            recs = []
+        return {
+            "canonical_calls": recs,
+            "count": len(recs),
+            "correlator_running": c.is_running(),
+            "since_s": since_s,
+            "stats": c.stats(),
+        }
 
     @app.on_event("startup")
     async def _federation_startup():
@@ -1497,6 +1533,55 @@ def create_app(registry: ToolRegistry, coordinator: SdrCoordinator) -> FastAPI:
         except Exception:   # noqa: BLE001
             log.exception("federation bridge sync failed to start; continuing without it")
 
+        # ------------------------------------------------------------------
+        # Cross-node P25 correlator (architecture-vision.md item #1).
+        # Subscribes to scanpi/+/op25/call/# on the LOCAL mosquitto broker.
+        # The federation/bridge.py module is what makes peer messages arrive
+        # on the local broker. If mosquitto isn't reachable we gracefully
+        # disable — scanpi-v3 keeps running standalone.
+        try:
+            client = federation_correlator.make_local_mqtt_client()
+            if client is None:
+                log.info("correlator: local mosquitto unavailable; cross-node "
+                         "correlation disabled (this is fine for standalone)")
+            else:
+                c = federation_correlator.Correlator(source_host=host)
+
+                def _on_canonical(key: str, record: dict) -> None:
+                    # Re-publish merged record so any peer browsing
+                    # scanpi/+/op25/canonical_call/# sees the convergence.
+                    federation_correlator.publish_canonical(
+                        client, host, key, record,
+                    )
+
+                if c.start(client, on_canonical=_on_canonical):
+                    _correlator_state["correlator"] = c
+                    _correlator_state["client"] = client
+                    # Periodic prune so memory stays bounded (10 min default).
+                    async def _prune_loop():
+                        try:
+                            while True:
+                                await _asyncio.sleep(60.0)
+                                try:
+                                    c.prune_old()
+                                except Exception:   # noqa: BLE001
+                                    log.exception("correlator prune failed; continuing")
+                        except _asyncio.CancelledError:
+                            pass
+
+                    _correlator_state["prune_task"] = loop.create_task(_prune_loop())
+                    log.info("federation correlator started")
+                else:
+                    log.warning("correlator failed to subscribe; disabling "
+                                "(local mosquitto broker may have rejected the subscription)")
+                    try:
+                        client.loop_stop()
+                        client.disconnect()
+                    except Exception:   # noqa: BLE001
+                        pass
+        except Exception:   # noqa: BLE001
+            log.exception("federation correlator failed to start; continuing without it")
+
     @app.on_event("shutdown")
     async def _federation_shutdown():
         t = _bridge_task.get("task")
@@ -1505,6 +1590,26 @@ def create_app(registry: ToolRegistry, coordinator: SdrCoordinator) -> FastAPI:
                 t.cancel()
             except Exception:   # noqa: BLE001
                 pass
+        # Correlator: prune task -> correlator stop -> disconnect client.
+        pt = _correlator_state.get("prune_task")
+        if pt is not None:
+            try:
+                pt.cancel()
+            except Exception:   # noqa: BLE001
+                pass
+        c = _correlator_state.get("correlator")
+        if c is not None:
+            try:
+                c.stop()
+            except Exception:   # noqa: BLE001
+                log.exception("correlator stop failed")
+        cli = _correlator_state.get("client")
+        if cli is not None:
+            try:
+                cli.loop_stop()
+                cli.disconnect()
+            except Exception:   # noqa: BLE001
+                log.debug("correlator mqtt disconnect failed", exc_info=True)
         try:
             federation_discovery.stop()
         except Exception:   # noqa: BLE001

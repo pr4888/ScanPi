@@ -62,6 +62,17 @@ anomaly_detection = false            # set true once you've trained a baseline a
 serve_https = true
 funnel = false                       # OPT-IN. Don't expose without auth.
 
+[federation]
+# Cross-node P25 correlator audio URLs MUST be peer-reachable — not
+# localhost. Empty (default) means auto-derive `http://<hostname>:<web_port>`
+# from socket.gethostname(); override to a LAN IP or Tailscale MagicDNS name
+# if your hostname doesn't resolve on peers.
+audio_url_base = ""
+web_port = 8080
+# correlator.enabled is implicit — full distros run the correlator role by
+# default; lite-distros also run it but tend to be listeners since they
+# capture fewer canonical buckets per minute.
+
 [web]
 host = "0.0.0.0"
 port = 8080

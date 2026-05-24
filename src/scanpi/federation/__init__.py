@@ -6,12 +6,15 @@ designed so that any failure (zeroconf can't bind, /etc/mosquitto isn't
 writable, network is down) is logged and the rest of scanpi-v3 keeps running.
 
 Modules:
-  - discovery: mDNS / zeroconf advertise + browse for `_scanpi._tcp.local.`
-  - bridge:    watches discovered peers and writes mosquitto bridge configs
+  - discovery:  mDNS / zeroconf advertise + browse for `_scanpi._tcp.local.`
+  - bridge:     watches discovered peers and writes mosquitto bridge configs
+  - correlator: cross-node P25 call deduper (architecture-vision.md item #1)
 """
 from __future__ import annotations
 
-from . import bridge, discovery
+from . import bridge, correlator, discovery
+from .correlator import Correlator
 from .discovery import AppMeta, PeerInfo
 
-__all__ = ["AppMeta", "PeerInfo", "bridge", "discovery"]
+__all__ = ["AppMeta", "PeerInfo", "Correlator", "bridge",
+           "correlator", "discovery"]

@@ -19,6 +19,7 @@ from ..gmrs.transcriber import TranscribeJob, TranscriptionWorker
 from .bridge import ActiveCall, OP25Bridge, BridgeConfig
 from .channels import classify, load_talkgroups
 from .db import OP25DB
+from .publisher import CallPublisher, CallPublisherConfig
 # Watchdog logic lives in its own module so tests can exercise it without
 # pulling in fastapi or the decoder bridge.  Re-export for back-compat.
 from .watchdog import (  # noqa: F401 — public re-exports
@@ -72,6 +73,33 @@ class OP25Tool(Tool):
         self._max_total_mb = float(cfg.get("max_total_mb", 1024.0))
         self._webhook_url = cfg.get("webhook_url") or os.environ.get("SCANPI_WEBHOOK_URL", "")
         self._public_base = cfg.get("public_base_url") or os.environ.get("SCANPI_PUBLIC_URL", "")
+
+        # ---------------------------------------------------------------- federation publisher
+        # Publish finalized calls on scanpi/<host>/op25/call/<call_id> so a
+        # cross-node correlator (federation/correlator.py) can dedupe calls
+        # picked up by multiple ScanPis. Best-effort: if mosquitto is down or
+        # paho-mqtt isn't installed the publisher silently no-ops.
+        try:
+            from ...profile import get as _profile_get
+            _audio_url_base = str(_profile_get("federation.audio_url_base", "") or "")
+            _web_port = int(_profile_get("federation.web_port", 0) or 0) or int(
+                cfg.get("web_port", 8080)
+            )
+        except Exception:
+            _audio_url_base = str(cfg.get("federation_audio_url_base", "") or "")
+            _web_port = int(cfg.get("web_port", 8080))
+        # Pin NAC/WACN/SYSID for this OP25 instance. None of these are
+        # currently captured per-call by the OP25 bridge — they're system
+        # identifiers that apply to every call on this control channel.
+        # TODO(architecture-vision #1 follow-up): plumb identify_p25_system()
+        # output through here so the correlator key reflects multi-system setups.
+        self._fed_nac = str(cfg.get("nac", "") or "").strip()
+        self._fed_wacn = str(cfg.get("wacn", "") or "").strip()
+        self._fed_sysid = str(cfg.get("sysid", "") or "").strip()
+        self._call_publisher = CallPublisher(CallPublisherConfig.from_env(
+            audio_url_base=_audio_url_base,
+            web_port=_web_port,
+        ))
 
     # --- lifecycle ------------------------------------------------------
 
@@ -145,6 +173,12 @@ class OP25Tool(Tool):
         )
         self._retention.start()
 
+        # Federation call publisher — independent of transcription.
+        try:
+            self._call_publisher.start()
+        except Exception:
+            log.exception("op25 federation call publisher failed to start; continuing")
+
         # Transcription — reuse GMRS worker pattern
         if bool(self.config.get("transcribe", True)):
             model_dir = Path(self.config.get(
@@ -177,6 +211,10 @@ class OP25Tool(Tool):
             try: self._bridge.stop()
             except Exception: log.exception("bridge stop failed")
             self._bridge = None
+        try:
+            self._call_publisher.stop()
+        except Exception:
+            log.exception("op25 federation call publisher stop failed")
         # DB stays open — historical reads still work while idle.
 
     def _on_clips_deleted(self, paths: list[str]):
@@ -217,6 +255,13 @@ class OP25Tool(Tool):
                 ))
             else:
                 self._db.set_transcript(call_id, None, "skipped")
+        # Federation publish — emit the call event for cross-node correlation.
+        # The transcript may not be ready yet; _on_transcribe_result re-emits
+        # with the transcript appended once whisper finishes.
+        try:
+            self._publish_federation_call(call_id)
+        except Exception:
+            log.exception("federation publish (close) failed for call %d", call_id)
 
     def _on_transcribe_result(self, call_id: int, text: str | None, status: str):
         if self._db is None:
@@ -227,6 +272,12 @@ class OP25Tool(Tool):
                                      alert_kind=alert_kind, alert_match=alert_match)
         except Exception:
             log.exception("failed to write transcript for call %d", call_id)
+        # Federation re-publish with the transcript now attached. Idempotent
+        # at the correlator (dedupes by (source_host, call_id)).
+        try:
+            self._publish_federation_call(call_id)
+        except Exception:
+            log.exception("federation publish (post-transcribe) failed for call %d", call_id)
         if alert_kind:
             log.warning("🚨 ALERT ch=op25 call=%d kind=%s match=%r text=%r",
                         call_id, alert_kind, alert_match, (text or "")[:100])
@@ -253,6 +304,60 @@ class OP25Tool(Tool):
                         "timestamp": row["start_ts"],
                         "clip_url": clip_url,
                     })
+
+    # --- federation publish --------------------------------------------
+
+    def _publish_federation_call(self, call_id: int) -> bool:
+        """Emit a finalized call to ``scanpi/<host>/op25/call/<call_id>``
+        for the cross-node correlator.
+
+        Reads the call's current state from the DB and packs it into the
+        payload schema expected by federation.correlator. Best-effort:
+        any failure is logged and swallowed.
+        """
+        if self._db is None:
+            return False
+        try:
+            row = self._db.get_call(call_id)
+        except Exception:
+            log.exception("federation publish: failed to read call %d", call_id)
+            return False
+        if not row:
+            return False
+        # Audio URL must be peer-reachable (see publisher.py module doc).
+        audio_url = None
+        if row.get("clip_path"):
+            audio_url = self._call_publisher.audio_url_for(call_id)
+        payload: dict = {
+            "source_host": socket.gethostname(),
+            "call_id": call_id,
+            # System identity. NAC/WACN/SYSID are not currently persisted
+            # per-call by the bridge — they're system-level identifiers.
+            # The correlator key tolerates missing values (collapses to "0")
+            # so single-system multi-node deployments still dedupe correctly.
+            "nac": self._fed_nac,
+            "wacn": self._fed_wacn,
+            "sysid": self._fed_sysid,
+            "tgid": row.get("tgid"),
+            "tg_name": row.get("tg_name"),
+            "category": row.get("category"),
+            "source_rid": row.get("rid"),
+            "freq_mhz": row.get("freq_mhz"),
+            "start_ts": row.get("start_ts"),
+            "end_ts": row.get("end_ts"),
+            "duration_s": row.get("duration_s"),
+            "transcript": row.get("transcript"),
+            "transcript_status": row.get("transcript_status"),
+            "alert_kind": row.get("alert_kind"),
+            "alert_match": row.get("alert_match"),
+            "clip_path": row.get("clip_path"),
+            "audio_url": audio_url,
+            # rssi_db / snr_db: the OP25 bridge does not currently expose
+            # per-call signal quality. If/when bridge.py grows fields like
+            # snapshot()['active_calls'][i]['snr_db'], plumb them through
+            # here so the correlator can pick best_audio_url by max(SNR).
+        }
+        return self._call_publisher.publish_call(call_id, payload)
 
     # --- status / summary -----------------------------------------------
 
