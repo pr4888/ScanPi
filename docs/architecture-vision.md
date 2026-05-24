@@ -361,6 +361,49 @@ tarball deploys, NUC uses git pull at `/opt/ScanPi`.
 - Per-call RID exposed by bridge for future speaker tracking
 - Lost-on-merge: 4 deploy patches turned out to be 3-already-in-master
   + 1 (prevTop) already fixed separately. Resolved.
+- **Cross-LAN federation wiring** — mDNS discovery is link-local and
+  won't find peers across Tailscale (dad's pi in Montville ↔ NUC at
+  user's house). Add a manual peer seed knob in profile.toml
+  (`[federation] peers = ["t4-nuc11tnfi7:8090"]`) that
+  `federation/discovery.py` reads alongside mDNS results, and that
+  `federation/bridge.py` writes mosquitto bridge configs against.
+  ~1-day implementation. This is what unblocks the dad-pi-sees-
+  NUC-enriched-data story end-to-end.
+- **NUC-enriched-data UI surfacing on pi dashboards** — once cross-LAN
+  federation lands, the pi's dashboard should display NUC-published
+  enrichments inline: (a) "✨ enhanced" badge on calls where NUC's
+  whisper-small transcript replaces pi's tiny.en hallucination,
+  (b) multi-site badge ("also captured by scanpi") with receiver
+  picker for the higher-SNR audio, (c) "for you" sort option when
+  NUC's relevance scores are flowing. All gracefully degrades when
+  NUC is unreachable (pi falls back to local-only). ~2-3 day chunk.
+- **NUC as transcription upgrader** — pattern for any pi to publish
+  `scanpi/<pi>/op25/needs_transcript/<call_id>` (with audio URL); NUC
+  subscribes, fetches the audio, runs whisper-small, publishes
+  `scanpi/nuc/op25/enhanced_transcript/<call_id>` back. Pi subscribes
+  and updates its dashboard row in place. Requires whisper-small
+  model loaded on NUC (currently using tiny.en by default).
+
+**Client access shape (user 2026-05-24):** dad's pi at his house is
+**headless** — he doesn't have it plugged into a monitor. He'll access
+the dashboard from a **phone / tablet / PC on the same home WiFi**.
+Implications:
+- Mobile-first UX matters. Current dashboard has @media breakpoints at
+  900px and 600px (single-column on phone, dimensionless audio play
+  controls). **Needs real-device QC** — verify hamburger drawer is
+  touch-friendly, persistent player tap targets are big enough,
+  recent-calls log is readable, the audio play button doesn't get
+  swallowed by the row-click handler on mobile browsers.
+- URL discipline: **`http://scanpi.local:8080/`** via mDNS (iOS/macOS/
+  modern Android resolve natively; older Android needs the IP
+  fallback `http://192.168.4.73:8080/`). "Add to Home Screen" on
+  iOS Safari gives an app-like icon that launches fullscreen.
+- No Tailscale needed for in-house access. If dad ever wants to check
+  from off-network, he'd need Tailscale + scanpi-1 on his phone.
+- Same applies to scanpi (Patrick's home pi) — phone/tablet in-house
+  access via `http://scanpi.local:8080/` from any device on the home
+  WiFi. The NUC is similarly headless and accessed via
+  `http://t4-nuc11tnfi7:8090/`.
 
 **Known user-visible bugs:**
 - Tailscale SSH re-auth prompts — user needs to update ACL `check` →
