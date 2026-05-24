@@ -84,6 +84,11 @@ class OP25Bridge:
 
         self.cc_freq_mhz: float | None = None
         self.started_at: float | None = None
+        # Rolling history of (ts, freq_mhz) for the last few CC changes — used
+        # by the watchdog to tell "hunting for CC" from "settled on one CC,
+        # just no traffic". A bounded list keeps it cheap.
+        self._cc_history: list[tuple[float, float]] = []
+        self._cc_history_max = 20
 
     # --- lifecycle ------------------------------------------------------
 
@@ -198,6 +203,10 @@ class OP25Bridge:
                     mhz = None
                 if mhz and mhz != self.cc_freq_mhz:
                     self.cc_freq_mhz = mhz
+                    with self._lock:
+                        self._cc_history.append((time.time(), mhz))
+                        if len(self._cc_history) > self._cc_history_max:
+                            self._cc_history = self._cc_history[-self._cc_history_max:]
                     if self._on_cc_freq:
                         try:
                             self._on_cc_freq(mhz)
@@ -376,11 +385,19 @@ class OP25Bridge:
                 "tgid": ac.tgid, "rid": ac.rid, "freq_mhz": ac.freq_mhz,
                 "start_ts": ac.start_ts, "elapsed_s": round(time.time() - ac.start_ts, 1),
             } for ac in self._active.values()]
+            # Distinct CC freqs in the last 5 minutes — used to detect
+            # "hunting for a control channel" (real failure) vs "settled on
+            # one CC just no traffic" (real silence, not a problem).
+            now = time.time()
+            recent_cc = [(ts, f) for (ts, f) in self._cc_history if now - ts <= 300]
+            cc_hunting = len({round(f, 4) for (_, f) in recent_cc}) >= 2
             return {
                 "running": self._proc is not None and self._proc.poll() is None,
                 "pid": self._proc.pid if self._proc else None,
                 "started_at": self.started_at,
                 "cc_freq_mhz": self.cc_freq_mhz,
+                "cc_hunting": cc_hunting,
+                "cc_history_5m": list(recent_cc),
                 "active_calls": active,
                 "restart_count": self.restart_count,
             }

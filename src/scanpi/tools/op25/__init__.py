@@ -19,6 +19,12 @@ from ..gmrs.transcriber import TranscribeJob, TranscriptionWorker
 from .bridge import ActiveCall, OP25Bridge, BridgeConfig
 from .channels import classify, load_talkgroups
 from .db import OP25DB
+# Watchdog logic lives in its own module so tests can exercise it without
+# pulling in fastapi or the decoder bridge.  Re-export for back-compat.
+from .watchdog import (  # noqa: F401 — public re-exports
+    evaluate_watchdog,
+    silence_threshold_s as _silence_threshold_s,
+)
 
 log = logging.getLogger(__name__)
 
@@ -261,15 +267,30 @@ class OP25Tool(Tool):
                 healthy = False
                 msg = "decoder died — watchdog will respawn"
             else:
-                msg = f"active calls: {len(snap['active_calls'])}"
+                active = snap.get("active_calls") or []
+                msg = f"active calls: {len(active)}"
                 if snap.get("cc_freq_mhz"):
                     msg += f" · cc {snap['cc_freq_mhz']:.5f} MHz"
-                started = snap.get("started_at") or time.time()
-                uptime = time.time() - started
-                # Warn if no calls in 15m AND uptime >15m (i.e., past warmup)
-                if uptime > 900 and (not last or time.time() - last > 900):
-                    healthy = False
-                    msg += " · ⚠ no calls in 15m (check signal?)"
+                # If a call is in-flight or has just opened, treat that as
+                # the most recent activity — clears a false-trip immediately
+                # without waiting for the call to close + DB update.
+                #   last  = max(last closed call's end_ts,
+                #               any active call's start_ts)
+                if active:
+                    most_recent_active = max(c.get("start_ts", 0.0) for c in active)
+                    if not last or most_recent_active > last:
+                        last = most_recent_active
+                # Time-of-day aware silence threshold + CC-hunting gate.
+                # See evaluate_watchdog() docstring above for the rules.
+                # Use the local clock (system tz) so "night" matches the
+                # real human dispatch schedule on the Pi.
+                healthy, suffix = evaluate_watchdog(
+                    now_ts=time.time(),
+                    last_call_ts=last,
+                    started_at=snap.get("started_at"),
+                    cc_hunting=bool(snap.get("cc_hunting")),
+                )
+                msg += suffix
                 if snap.get("restart_count", 0) > 0:
                     msg += f" · restarts: {snap['restart_count']}"
         else:
