@@ -145,6 +145,7 @@ L.tileLayer(
 
 const liveLayer = L.layerGroup().addTo(map);
 const histLayer = L.layerGroup();   // not added by default
+const aircraftLayer = L.layerGroup().addTo(map);   // always on, cross-node ADS-B
 
 // ---- state -----------------------------------------------------------
 let mode = 'live';
@@ -362,8 +363,79 @@ async function refreshHealth() {
   } catch (e) {}
 }
 
+// ---- ADS-B aircraft (cross-node federation) --------------------------
+// Reads /api/federation/aircraft which fetches /api/aircraft from self +
+// each Tailscale peer and merges. Aircraft show as rotated triangle icons
+// color-coded by source node so you can tell whose receiver caught it.
+const acById = new Map();   // hex -> {marker, ts}
+const NODE_COLORS = ["#7df9ff", "#ffb347", "#c88fff", "#6fff9d", "#ff5e5e"];
+const nodeColorMap = new Map();
+function colorForNode(host) {
+  if (!nodeColorMap.has(host)) {
+    nodeColorMap.set(host, NODE_COLORS[nodeColorMap.size % NODE_COLORS.length]);
+  }
+  return nodeColorMap.get(host);
+}
+function planeIcon(track, color) {
+  const t = (track == null) ? 0 : track;
+  return L.divIcon({
+    html: `<div style="
+      width:14px;height:14px;transform:rotate(${t}deg);
+      display:flex;align-items:center;justify-content:center;
+      font-size:14px;color:${color};
+      text-shadow:0 0 4px ${color},0 0 1px #000;
+      ">▲</div>`,
+    className: 'ac-icon',
+    iconSize: [14, 14], iconAnchor: [7, 7],
+  });
+}
+async function refreshAircraft() {
+  let agg;
+  try {
+    agg = await fetch('/api/federation/aircraft').then(r => r.json());
+  } catch (e) { return; }
+  const seen = new Set();
+  Object.entries(agg.nodes || {}).forEach(([host, info]) => {
+    const color = colorForNode(host);
+    (info.aircraft || []).forEach(a => {
+      if (a.lat == null || a.lon == null) return;
+      seen.add(a.hex);
+      const cs = (a.flight || '').trim() || a.hex;
+      const alt = a.alt_baro != null ? a.alt_baro + 'ft' : (a.alt_geom != null ? a.alt_geom + 'ft' : '?');
+      const gs = a.gs != null ? Math.round(a.gs) + 'kt' : '?';
+      const trk = a.track != null ? Math.round(a.track) + '°' : '?';
+      const popup = `
+        <span class="pop-label">✈ ${escapeHtml(cs)}</span>
+        <div class="pop-meta">via <b style="color:${color}">${escapeHtml(host)}</b> · ${alt} · ${trk} · ${gs}</div>
+        <div class="pop-meta">${a.squawk ? 'sq ' + a.squawk + ' · ' : ''}${a.category || ''} · hex ${a.hex}</div>
+      `;
+      const existing = acById.get(a.hex);
+      if (existing) {
+        existing.marker.setLatLng([a.lat, a.lon]);
+        existing.marker.setIcon(planeIcon(a.track, color));
+        existing.marker.setPopupContent(popup);
+        existing.ts = Date.now();
+      } else {
+        const m = L.marker([a.lat, a.lon], {icon: planeIcon(a.track, color)});
+        m.bindPopup(popup);
+        m.addTo(aircraftLayer);
+        acById.set(a.hex, {marker: m, ts: Date.now()});
+      }
+    });
+  });
+  // Remove aircraft no longer present.
+  for (const [hex, entry] of acById.entries()) {
+    if (!seen.has(hex)) {
+      aircraftLayer.removeLayer(entry.marker);
+      acById.delete(hex);
+    }
+  }
+}
+
 setMode('live');
 refreshHealth();
+refreshAircraft();
 setInterval(refreshHealth, 60000);
+setInterval(refreshAircraft, 6000);
 </script>
 </body></html>
