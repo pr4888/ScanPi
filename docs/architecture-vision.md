@@ -318,6 +318,34 @@ evolving context. That keeps the wakeup prompt from drifting into a
 All three nodes pulled to master tip today; scanpi2 + scanpi1 use flat
 tarball deploys, NUC uses git pull at `/opt/ScanPi`.
 
+**Recent shipped (evening 2026-05-24):**
+- **Hostname renames executed**: scanpi → `scanpi1`, scanpi-1 → `scanpi2`
+  via `hostnamectl set-hostname` + `/etc/hosts` update + scanpi-v3
+  restart so `mqtt_topics.topic()` picks up the new gethostname.
+  Tailscale labels unchanged. New mDNS names: `scanpi1.local` /
+  `scanpi2.local`. Old `scanpi.local` no longer resolves on dad's pi
+  (was a duplicate of user's pi anyway, broken in 3-node fleet).
+- **Mosquitto bridge configs rewritten with source-specific topics**:
+  each bridge now subscribes only to its peer's hostname-tagged topic
+  (`topic scanpi/<peer_hostname>/# in 0` + `try_private true`). Cross-
+  broker delivery verified end-to-end. Loop-safe — no bridge pulls in
+  its own publishes via a chain.
+- **Port-80 access on all 3 nodes** so casual users (dad's phone,
+  family tablet) don't need `:8080` in URLs:
+  - scanpi2: lighttpd reverse-proxies `/` to scanpi-v3:8080, keeping
+    /tar1090/ aliased on the same port (mod_proxy enabled via
+    `99-scanpi-dashboard.conf`)
+  - scanpi1: iptables NAT redirect 80→8080, persisted via systemd
+    oneshot `scanpi-port80-redirect.service`
+  - NUC: iptables NAT redirect 80→8090 (note the NUC port differs),
+    same systemd oneshot pattern
+  Casual URLs now: `http://192.168.4.57` (scanpi1), `192.168.4.73`
+  (scanpi2), `192.168.4.94` (NUC). All just-the-IP works.
+- **Multi-site federation badge live on dashboard**: when correlator
+  matches a local call to peer captures, row shows `📡 +N` badge in
+  green-glow border, and player loads `canonical.best_audio_url` (peer
+  with max SNR) instead of local capture.
+
 **Recent shipped (later 2026-05-24):**
 - **Manual peer seed in federation/discovery.py** — `[federation] peers
   = ["host:port", ...]` in profile.toml lets nodes find each other
