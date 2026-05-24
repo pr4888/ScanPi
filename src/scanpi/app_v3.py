@@ -20,6 +20,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from .coordinator import SdrCoordinator
+from .federation import bridge as federation_bridge
 from .federation import discovery as federation_discovery
 from .tools import Tool, ToolRegistry
 
@@ -656,9 +657,9 @@ def create_app(registry: ToolRegistry, coordinator: SdrCoordinator) -> FastAPI:
 
     # ---------------------------------------------------------------- federation
     #
-    # mDNS peer discovery. Per docs/federation.md, every failure here is
-    # logged and swallowed so the rest of scanpi-v3 keeps running standalone
-    # if the LAN / zeroconf isn't available.
+    # mDNS peer discovery + mosquitto bridge auto-config. Per docs/federation.md,
+    # every failure here is logged and swallowed so the rest of scanpi-v3 keeps
+    # running standalone if the LAN / zeroconf / /etc/mosquitto isn't available.
 
     @app.get("/api/peers")
     def list_peers():
@@ -675,7 +676,10 @@ def create_app(registry: ToolRegistry, coordinator: SdrCoordinator) -> FastAPI:
             "peers": peers,
             "count": len(peers),
             "discovery_running": federation_discovery.is_running(),
+            "bridge_enabled": federation_bridge.enabled(),
         }
+
+    _bridge_task: dict = {"task": None}
 
     @app.on_event("startup")
     async def _federation_startup():
@@ -701,9 +705,27 @@ def create_app(registry: ToolRegistry, coordinator: SdrCoordinator) -> FastAPI:
             federation_discovery.start(_asyncio.get_event_loop(), meta)
         except Exception:   # noqa: BLE001
             log.exception("federation discovery failed to start; continuing without it")
+        # Start the bridge sync background task — polls list_peers() every
+        # 10s and reconciles /etc/mosquitto/conf.d/peer-<host>.conf entries.
+        try:
+            loop = _asyncio.get_event_loop()
+            _bridge_task["task"] = loop.create_task(
+                federation_bridge.run_sync_loop(
+                    federation_discovery.list_peers,
+                    interval_s=10.0,
+                )
+            )
+        except Exception:   # noqa: BLE001
+            log.exception("federation bridge sync failed to start; continuing without it")
 
     @app.on_event("shutdown")
     async def _federation_shutdown():
+        t = _bridge_task.get("task")
+        if t is not None:
+            try:
+                t.cancel()
+            except Exception:   # noqa: BLE001
+                pass
         try:
             federation_discovery.stop()
         except Exception:   # noqa: BLE001
