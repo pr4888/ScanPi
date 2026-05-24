@@ -337,6 +337,38 @@ class OP25Tool(Tool):
             "all_time_count": self._db.all_time_count(),
         }
 
+    # --- helpers --------------------------------------------------------
+
+    # Per-spec: priority 1-3 = "high" (1=dispatch, 2=tac, 3=interop), 4 =
+    # service/utility / "low" — and unknown TGs default to 5 (normal) so
+    # the UI sort + auto-advance behavior degrades gracefully.
+    DEFAULT_PRIORITY = 5
+
+    def _priority_for(self, tgid: int | None) -> int:
+        if tgid is None:
+            return self.DEFAULT_PRIORITY
+        try:
+            tg = self._talkgroups.get(int(tgid))
+        except (TypeError, ValueError):
+            return self.DEFAULT_PRIORITY
+        if not tg:
+            return self.DEFAULT_PRIORITY
+        p = tg.get("priority")
+        if not isinstance(p, int) or p < 1:
+            return self.DEFAULT_PRIORITY
+        return int(p)
+
+    def _attach_priority(self, calls: list[dict]) -> list[dict]:
+        """Enrich each call dict with `priority` from the talkgroups TSV.
+
+        Joined at API time rather than persisted on the DB row so users can
+        re-edit clmrn_talkgroups.tsv and have it take effect without a DB
+        migration. The price is one dict lookup per call — cheap.
+        """
+        for c in calls:
+            c["priority"] = self._priority_for(c.get("tgid"))
+        return calls
+
     # --- API ------------------------------------------------------------
 
     def api_router(self):
@@ -346,7 +378,12 @@ class OP25Tool(Tool):
         def live():
             if self._bridge is None:
                 return {"running": False, "active_calls": []}
-            return self._bridge.snapshot()
+            snap = self._bridge.snapshot()
+            # Decorate active calls with priority so the dashboard's
+            # Now-Receiving block can shade by urgency too.
+            for ac in snap.get("active_calls") or []:
+                ac["priority"] = self._priority_for(ac.get("tgid"))
+            return snap
 
         @r.get("/stats")
         def stats(hours: float = 24.0):
@@ -365,8 +402,9 @@ class OP25Tool(Tool):
                     "ORDER BY start_ts DESC LIMIT ?",
                     (tgid, limit),
                 ).fetchall()
-                return {"calls": [dict(r) for r in rows], "tgid": tgid}
-            return {"calls": self._db.recent(limit)}
+                calls = [dict(r) for r in rows]
+                return {"calls": self._attach_priority(calls), "tgid": tgid}
+            return {"calls": self._attach_priority(self._db.recent(limit))}
 
         @r.get("/talkgroups")
         def talkgroups():
