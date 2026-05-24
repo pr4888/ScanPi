@@ -435,7 +435,7 @@ Half the fleet's SDRs sit unused. Plan below.
 
 **Updated drive-home state (post-pass-2):**
 
-✅ scanpi1 HackRF lit (GMRS/FRS 24ch)
+✅ scanpi1 HackRF lit — switched profile from `gmrs_frs` (465 MHz UHF, was wrong for the VHF antenna actually attached) to `vhf_public_safety` (153 MHz: Groton Fire / Elyme Fire / Stonington Fire / 4× VFIRE mutual-aid). Antenna-profile match correct now. NUC HackRF stays on `marine_vhf` (UWB antenna handles 159 MHz fine; 6 MHz separation from scanpi1's slice = zero overlap, complementary coverage)
 ✅ NUC HackRF lit (Marine VHF + NOAA WX + AIS, 19ch)
 ✅ NUC ysone (YS1) lit (902-928 MHz ISM sweep)
 ✅ Federation mesh truly working end-to-end
