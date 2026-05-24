@@ -424,20 +424,21 @@ class OP25Tool(Tool):
             # only handle >=16kHz, and 8kHz comes through tinny / distorted.
             # Transcode to 48kHz mono on first request; cache alongside.
             #
-            # Filter chain (matches trunk-recorder's Broadcastify pipeline
-            # defaults — researched against IMBE codec characteristics):
-            #   - soxr resampler for 8k→48k (much cleaner than default linear)
-            #   - 250-3500 Hz bandpass matches IMBE's actual modeled range
-            #     (kills sub-bass rumble + the buzzy 3500-4000 Hz roll-off slop)
-            #   - acompressor smooths the call-to-call loudness swings by
-            #     squashing peaks and lifting quiet voices
-            #   - loudnorm to I=-16 LUFS / TP=-1.5 dBTP / LRA=11 — the
-            #     Broadcastify-compatible loudness target
-            # Cache filename has a .v2 in it so old .48k.wav caches generated
-            # with the original (volume=3 highpass=200 lowpass=3400) chain
-            # don't get served — they'd undo the upgrade.
+            # Chain (.v3 — backed off from .v2 which used loudnorm+acompressor
+            # and produced audible "clip then restart" artifacts on short
+            # clips because the true-peak limiter slammed transients):
+            #   - soxr resampler for clean 8k→48k upsample
+            #   - 200-3400 Hz bandpass (classic telephone band — matches
+            #     the IMBE codec's actual modeled range without clipping
+            #     real voice content)
+            #   - volume=2.0 — gentle boost (vs original .v1 chain's 3.0,
+            #     which still let true peaks brush 0 dBFS)
+            # No compressor, no loudnorm. They smooth call-to-call loudness
+            # but introduce pumping / start-clipping on sub-2-second calls.
+            # Cache filename is .v3 so older .48k.wav and .v2.48k.wav caches
+            # don't get served stale.
             src = Path(row["clip_path"])
-            upsampled = src.with_suffix(".v2.48k.wav")
+            upsampled = src.with_suffix(".v3.48k.wav")
             if not upsampled.exists():
                 try:
                     import subprocess
@@ -445,12 +446,11 @@ class OP25Tool(Tool):
                         "ffmpeg", "-y", "-i", str(src), "-ac", "1",
                         "-af",
                         "aresample=48000:resampler=soxr:precision=28,"
-                        "highpass=f=250,lowpass=f=3500,"
-                        "acompressor=threshold=-22dB:ratio=3:attack=10:release=180:makeup=4,"
-                        "loudnorm=I=-16:TP=-1.5:LRA=11",
+                        "highpass=f=200,lowpass=f=3400,"
+                        "volume=2.0",
                         "-ar", "48000", "-c:a", "pcm_s16le",
                         str(upsampled),
-                    ], capture_output=True, timeout=15)
+                    ], capture_output=True, timeout=10)
                 except Exception:
                     pass  # fall through to original if ffmpeg missing
             served = upsampled if upsampled.exists() else src

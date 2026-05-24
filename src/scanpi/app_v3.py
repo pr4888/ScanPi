@@ -1141,10 +1141,15 @@ async function renderSkies(){
 }
 
 renderTools(); renderScanner(); renderRecent(); renderSkies();
-setInterval(renderScanner, 2000);
-setInterval(renderRecent, 4000);
-setInterval(renderSkies, 3000);
-setInterval(renderTools, 8000);
+// Refresh intervals — keep these MILD. Faster intervals cause visible
+// page churn ("the site keeps refreshing itself"). The persistent player
+// at the top is the only thing that absolutely must stay responsive, and
+// it doesn't depend on these intervals — it advances itself via the
+// "ended" event handler.
+setInterval(renderScanner, 5000);   // status LEDs + frequency display
+setInterval(renderRecent, 10000);   // call list (rebuilds full log)
+setInterval(renderSkies, 8000);     // ADS-B aircraft list
+setInterval(renderTools, 30000);    // hamburger drawer (only visible when open)
 </script>
 <script>
 const fmtAgo = ts => {
