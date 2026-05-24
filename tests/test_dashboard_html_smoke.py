@@ -45,3 +45,17 @@ def test_dashboard_includes_skip_button():
     body = _dashboard_body()
     assert "np-skip-btn" in body
     assert "SKIP" in body
+
+
+def test_dashboard_includes_bursts_panel():
+    """Bursts panel should be visible in served HTML — both the panel
+    container and the JS that populates it from /tools/op25/api/bursts.
+    """
+    body = _dashboard_body()
+    # Panel container (header + ids hit by the JS).
+    assert "bursts-panel" in body
+    assert "Bursts (last hour)" in body
+    assert "bursts-list" in body
+    # JS hook + polling interval.
+    assert "renderBursts" in body
+    assert "/tools/op25/api/bursts" in body

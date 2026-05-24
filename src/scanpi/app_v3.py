@@ -307,11 +307,18 @@ DASHBOARD_BODY = """
     </div>
   </div>
 
-  <!-- Right column: skies + simple system info -->
+  <!-- Right column: skies + bursts + simple system info -->
   <div>
     <div class="scanner-panel">
       <h3>Skies <span style="float:right;color:var(--green-dim);font-weight:normal" id="ac-count">— aircraft</span></h3>
       <div id="aircraft-list"><div class="ac-empty">Loading…</div></div>
+    </div>
+
+    <div class="scanner-panel" style="margin-top:14px" id="bursts-panel">
+      <h3>Bursts (last hour)
+        <span style="float:right;color:var(--amber-dim);font-weight:normal;font-size:10px;letter-spacing:1px" id="bursts-meta">—</span>
+      </h3>
+      <div id="bursts-list" style="font-size:11px;color:var(--green-dim);line-height:1.5">Loading…</div>
     </div>
 
     <div class="scanner-panel" style="margin-top:14px">
@@ -1325,7 +1332,47 @@ async function renderSkies(){
   }
 }
 
-renderTools(); renderScanner(); renderRecent(); renderSkies();
+// ── Bursts panel — per-TG Poisson anomaly burst detector ──
+// docs/architecture-vision.md §3 #4. Surfaces recent burst alerts from
+// the OP25 detector. Hidden gracefully when op25 isn't running (404
+// means the tool isn't loaded; we just say "—").
+async function renderBursts(){
+  const list = document.getElementById("bursts-list");
+  const meta = document.getElementById("bursts-meta");
+  try {
+    const r = await fetch("/tools/op25/api/bursts?hours=1&limit=10");
+    if (!r.ok) {
+      list.innerHTML = '<div class="ac-empty">(op25 not loaded)</div>';
+      meta.textContent = "—";
+      return;
+    }
+    const data = await r.json();
+    const bursts = data.bursts || [];
+    const snap = data.snapshot || {};
+    const tgsTracked = snap.tg_count || 0;
+    meta.textContent = bursts.length + " · " + tgsTracked + " TGs tracked";
+    if (!bursts.length) {
+      list.innerHTML = '<div class="ac-empty">(no bursts — calm)</div>';
+      return;
+    }
+    list.innerHTML = bursts.map(b => {
+      const ago = fmtAgo(b.start_ts);
+      const label = b.tg_name || ("TG " + b.tgid);
+      const match = (b.alert_match || "").replace(/</g, "&lt;");
+      return `<div style="border-bottom:1px dashed var(--border);padding:4px 0">
+        <div style="color:var(--amber);font-size:11px">${label}
+          <span style="float:right;color:var(--green-dim)">${ago}</span>
+        </div>
+        <div style="color:var(--green-dim);font-size:10px;letter-spacing:1px">${match}</div>
+      </div>`;
+    }).join("");
+  } catch (e) {
+    list.innerHTML = '<div class="ac-empty">bursts unavailable</div>';
+    meta.textContent = "—";
+  }
+}
+
+renderTools(); renderScanner(); renderRecent(); renderSkies(); renderBursts();
 // Refresh intervals — keep these MILD. Faster intervals cause visible
 // page churn ("the site keeps refreshing itself"). The persistent player
 // at the top is the only thing that absolutely must stay responsive, and
@@ -1334,6 +1381,7 @@ renderTools(); renderScanner(); renderRecent(); renderSkies();
 setInterval(renderScanner, 5000);   // status LEDs + frequency display
 setInterval(renderRecent, 10000);   // call list (rebuilds full log)
 setInterval(renderSkies, 8000);     // ADS-B aircraft list
+setInterval(renderBursts, 15000);   // burst panel (anomaly detector)
 setInterval(renderTools, 30000);    // hamburger drawer (only visible when open)
 </script>
 <script>
