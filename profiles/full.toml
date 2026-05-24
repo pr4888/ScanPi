@@ -69,6 +69,11 @@ funnel = false                       # OPT-IN. Don't expose without auth.
 # if your hostname doesn't resolve on peers.
 audio_url_base = ""
 web_port = 8080
+# Manual peer seeds — bypass mDNS for cross-LAN federation. Full-distro
+# nodes (typically the NUC) should peer with every scanpi-lite they want to
+# correlate / enrich, using Tailscale MagicDNS names:
+#   peers = ["scanpi.tailee501.ts.net", "scanpi-1.tailee501.ts.net"]
+peers = []
 # correlator.enabled is implicit — full distros run the correlator role by
 # default; lite-distros also run it but tend to be listeners since they
 # capture fewer canonical buckets per minute.

@@ -1900,8 +1900,17 @@ def create_app(registry: ToolRegistry, coordinator: SdrCoordinator) -> FastAPI:
             version=_ver,
             dashboard_url=f"http://{host}.local:8080/",
         )
+        # Manual peer seeds (Tailscale MagicDNS names for cross-LAN federation
+        # — mDNS is link-local and won't reach peers across separate physical
+        # LANs even if they share a tailnet).
         try:
-            federation_discovery.start(_asyncio.get_event_loop(), meta)
+            from .profile import get as _profile_get
+            _manual_peers = list(_profile_get("federation.peers", []) or [])
+        except Exception:
+            _manual_peers = []
+        try:
+            federation_discovery.start(_asyncio.get_event_loop(), meta,
+                                       manual_peers=_manual_peers)
         except Exception:   # noqa: BLE001
             log.exception("federation discovery failed to start; continuing without it")
         # Start the bridge sync background task — polls list_peers() every

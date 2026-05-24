@@ -87,6 +87,12 @@ _DEFAULTS: dict[str, Any] = {
         # if the bare hostname doesn't resolve on peers.
         "audio_url_base": "",
         "web_port": 8080,
+        # Manual peer seeds — bypass mDNS for cross-LAN federation.
+        # Each entry is "host" or "host:port" (port defaults to 8080).
+        # Use Tailscale MagicDNS names for nodes on different physical LANs:
+        #   peers = ["t4-nuc11tnfi7.tailee501.ts.net", "scanpi-1.tailee501.ts.net"]
+        # mDNS auto-discovery on the same LAN still works alongside this.
+        "peers": [],
     },
 }
 

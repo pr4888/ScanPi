@@ -69,6 +69,13 @@ funnel = false              # OPT-IN — public exposure. Wire up auth first.
 # or `http://scanpi1.tail-abc.ts.net:8080`).
 audio_url_base = ""
 web_port = 8080
+# Manual peer seeds — bypass mDNS for nodes on different physical LANs
+# (mDNS is link-local; Tailscale alone doesn't carry multicast). Each entry
+# is "host" or "host:port" (port defaults to 8080). mDNS auto-discovery still
+# works on the same LAN alongside this list. Example for federating across
+# the Tailscale tailnet:
+#   peers = ["t4-nuc11tnfi7.tailee501.ts.net", "scanpi.tailee501.ts.net"]
+peers = []
 
 [web]
 host = "0.0.0.0"

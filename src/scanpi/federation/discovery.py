@@ -150,6 +150,7 @@ _BROWSER = None         # zeroconf.ServiceBrowser
 _REGISTERED_INFO = None # zeroconf.ServiceInfo we registered (so we can unregister)
 _PRUNE_TASK: asyncio.Task | None = None
 _OWN_HOST: str = ""     # hostname of the local instance — filter from peer list
+_MANUAL_PEERS: list[str] = []  # configured peer seeds — "host" or "host:port"
 
 
 # ---------------------------------------------------------------- helpers
@@ -273,8 +274,71 @@ def is_running() -> bool:
     return _ZC is not None
 
 
+def _resolve_manual_peer(spec: str) -> PeerInfo | None:
+    """Turn a "host" or "host:port" string into a PeerInfo by resolving the
+    hostname. Returns None on resolve failure.
+
+    Manual peers are how we cross LAN boundaries (mDNS is link-local).
+    Typical use: dad's pi seeds the NUC's Tailscale hostname so the two
+    federate over the tailnet even though they're on different physical LANs.
+    """
+    spec = (spec or "").strip()
+    if not spec:
+        return None
+    if ":" in spec:
+        host, _, port_s = spec.rpartition(":")
+        try:
+            port = int(port_s)
+        except ValueError:
+            host = spec
+            port = 8080
+    else:
+        host = spec
+        port = 8080
+    if not host:
+        return None
+    ip = ""
+    try:
+        ip = socket.gethostbyname(host)
+    except Exception:   # noqa: BLE001 — DNS or Tailscale MagicDNS may be down
+        log.debug("manual peer %s did not resolve; skipping this round", host, exc_info=True)
+        return None
+    # Strip any trailing dot (FQDN form) so the host matches what the peer advertises
+    host_clean = host.rstrip(".").split(".", 1)[0]
+    return PeerInfo(
+        host=host_clean,
+        ip=ip,
+        port=port,
+        tools=[],
+        role="pi",
+        version="",
+        dashboard_url=f"http://{host}:{port}/",
+        last_seen=time.time(),
+    )
+
+
+def _upsert_manual_peers() -> int:
+    """Re-resolve every configured manual peer and upsert into the store.
+    Called at start() and periodically from the prune loop so manual seeds
+    keep their last_seen fresh (mDNS prune would otherwise drop them at TTL).
+
+    Returns the count of peers successfully upserted this round.
+    """
+    n = 0
+    for spec in list(_MANUAL_PEERS):
+        peer = _resolve_manual_peer(spec)
+        if peer is None:
+            continue
+        if peer.host == _OWN_HOST:
+            continue  # don't seed ourselves
+        _STORE.upsert(peer)
+        n += 1
+    return n
+
+
 def start(loop: asyncio.AbstractEventLoop | None,
-          app_meta: AppMeta) -> bool:
+          app_meta: AppMeta,
+          manual_peers: list[str] | None = None) -> bool:
     """Begin advertising this instance + browsing for peers.
 
     `loop` is the FastAPI event loop; used to schedule the periodic prune
@@ -284,19 +348,37 @@ def start(loop: asyncio.AbstractEventLoop | None,
     Returns True if both advertise + browse succeeded; False (and logs)
     otherwise. Either way, the rest of scanpi-v3 must keep running.
     """
-    global _ZC, _BROWSER, _REGISTERED_INFO, _OWN_HOST, _PRUNE_TASK
+    global _ZC, _BROWSER, _REGISTERED_INFO, _OWN_HOST, _PRUNE_TASK, _MANUAL_PEERS
     if _ZC is not None:
         log.warning("discovery.start() called twice; ignoring second call")
         return True
 
+    # Store manual peer list module-globally so the prune loop can re-resolve
+    # them periodically (each upsert refreshes last_seen, so the prune step
+    # never drops them).
+    _MANUAL_PEERS = list(manual_peers or [])
+    _OWN_HOST = app_meta.host
+    if _MANUAL_PEERS:
+        n = _upsert_manual_peers()
+        log.info("seeded %d manual peer(s) from config: %s", n, _MANUAL_PEERS)
+
     try:
         import zeroconf
     except ImportError:
-        log.warning("zeroconf not installed; peer discovery disabled "
-                    "(install with `pip install zeroconf`)")
+        log.warning("zeroconf not installed; mDNS peer discovery disabled "
+                    "(install with `pip install zeroconf`). Manual peers from "
+                    "[federation] peers = [...] are still active.")
+        # mDNS is disabled but manual peers (already seeded above) keep working.
+        # Return True iff we have at least manual peers, else False.
+        if _MANUAL_PEERS:
+            # Set up a minimal prune loop so manual peers get periodically refreshed.
+            if loop is not None:
+                try:
+                    _PRUNE_TASK = loop.create_task(_prune_loop_async(loop))
+                except Exception:   # noqa: BLE001
+                    log.exception("failed to schedule prune task")
+            return True
         return False
-
-    _OWN_HOST = app_meta.host
     try:
         _ZC = zeroconf.Zeroconf()
     except Exception:   # noqa: BLE001 — Pi sometimes refuses to bind mDNS
@@ -394,11 +476,17 @@ def _own_ipv4() -> str:
 
 
 async def _prune_loop_async(loop: asyncio.AbstractEventLoop) -> None:
-    """Background coroutine that removes stale peers every _PRUNE_INTERVAL_S."""
+    """Background coroutine that removes stale peers every _PRUNE_INTERVAL_S
+    AND re-resolves manual peer seeds so they don't expire under prune."""
     try:
         while True:
             await asyncio.sleep(_PRUNE_INTERVAL_S)
             try:
+                # Refresh manual peers FIRST — their last_seen gets bumped
+                # before prune evaluates TTL, so configured peers never expire
+                # just because mDNS would have dropped them.
+                if _MANUAL_PEERS:
+                    _upsert_manual_peers()
                 dropped = _STORE.prune()
                 for h in dropped:
                     log.info("peer expired (no advertisement in %.0fs): %s",
