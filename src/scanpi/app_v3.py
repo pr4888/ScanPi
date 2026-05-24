@@ -105,7 +105,8 @@ DASHBOARD_BODY = """
   .ac-row .cs { color:var(--green-glow); }
   .ac-empty { color:var(--green-deep); padding:8px 0; font-style:italic; }
 
-  /* hamburger drawer */
+  /* hamburger drawer — push header right so button doesn't cover "ScanPi" */
+  body > header { padding-left:54px; }
   #ham-btn { position:fixed; top:10px; left:10px; z-index:10; background:var(--bg-panel); border:1px solid var(--border); color:var(--green); font-size:18px; padding:6px 10px; cursor:pointer; line-height:1; }
   #ham-btn:hover { color:var(--green-glow); border-color:var(--green-dim); }
   #tools-drawer { position:fixed; top:0; left:-360px; width:340px; height:100vh; background:var(--bg-panel); border-right:1px solid var(--border); z-index:9; overflow-y:auto; padding:50px 12px 12px; transition:left 0.25s ease; }
