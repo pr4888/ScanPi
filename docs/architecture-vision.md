@@ -372,6 +372,88 @@ Half the fleet's SDRs sit unused. Plan below.
 
 ---
 
+**Recent shipped (deeper evening 2026-05-24 — drive-home pass 1):**
+- **op25 `socket` import bug FIXED** + deployed to all 3 nodes. Federation
+  publish path (close + post-transcribe) was throwing NameError on every
+  P25 call, silently dropping the federation event. New PIDs are clean.
+- **NUC HackRF lit** — was failing with `RuntimeError: No device found
+  with serial number '930c64dc2b8facc3'` (that's scanpi1's HackRF serial,
+  baked into NUC's profile). Cleared serial in
+  `~/scanpi/profiles/sdrs/hackrf*.toml`, restarted. Now running 19
+  channels at 159 MHz: Marine VHF (16/22A/06/09/13/67/68/71/72/DSC-70) +
+  NOAA WX1-7 + AIS-A/B. Real situational-awareness coverage.
+- **NUC ysone (YS1) confirmed working** — sweeping 902-928 MHz ISM,
+  sweep_count climbing. The earlier "No Dongle Found" spam is from a
+  background `resetup()` retry path that runs even when the main sweep
+  is healthy (bug for later).
+- **NUC HackRF profile auto-management gotcha**: ScanPi tool offers
+  `POST /tools/hackrf/api/profile/preset` to apply a preset, which
+  bakes the device's CURRENT serial into the saved profile. That's why
+  the NUC ended up pinned to scanpi1's HackRF serial — someone applied
+  a preset from a snapshot/clone of scanpi1. Workaround: edit profile
+  TOML directly and set `serial = ""`. Long-term: the preset-save path
+  should leave serial blank unless explicitly opted in.
+- **Family Mesh dashboard widget shipped** to all 3 nodes (commit
+  `bc9677f`). Toggleable from hamburger customize drawer, default-
+  hidden so dad's existing layout is unchanged. Shows: self + peer
+  status with online/offline dot + last-seen, cross-site call rollup
+  ("N calls heard by 2+ nodes in last hour"), and dimmed future-pillar
+  slots (Meshtastic, APRS, NOAA SAME, TDoA) so the bigger vision is
+  visible without claiming false capabilities.
+- **Federation bridge drift cleaned up**:
+  - NUC had duplicate bridge configs: app-managed `peer-scanpi.conf` +
+    `peer-scanpi-1.conf` (old hostnames, wildcard topics) overwriting
+    my source-specific configs. Deleted dups, restored `/etc/mosquitto/
+    conf.d/` to root-only perms so app's `federation/bridge.py` can't
+    rewrite. (The app's auto-mgmt warns every 10s now in scanpi-v3.log;
+    accept that until profile knob `[federation] auto_bridges = false`
+    is added.)
+  - scanpi1 was MISSING `peer-nuc.conf` entirely (federation half-
+    broken in that direction). Added it with source-specific topic
+    (`scanpi/t4-NUC11TNFi7/# in 0`).
+  - End-to-end mesh verified: `mosquitto_pub` on scanpi2 reached
+    subscribers on BOTH scanpi1 AND NUC.
+
+**Recent shipped (late evening 2026-05-24 — drive-home pass 2):**
+- **Tailscale labels renamed** to match real hostnames: `scanpi`→`scanpi1`,
+  `scanpi-1`→`scanpi2`, `t4-nuc11tnfi7`→`nuc`. Via `sudo tailscale set
+  --hostname=<name>`. New MagicDNS: `scanpi1.tailee501.ts.net`,
+  `scanpi2.tailee501.ts.net`, `nuc.tailee501.ts.net`. Federation
+  `[federation] peers` updated on every node + scanpi-v3 restarted to
+  re-resolve. `/api/peers` now shows clean names + dashboard_urls.
+- **`/api/federation/aircraft` cross-node aggregator endpoint added**
+  (commit `0911fae`). NUC fetches `/api/aircraft` from each peer over
+  Tailscale + merges. Response: `{nodes: {hostname: {count, aircraft,
+  error}, ...}, total_aircraft, node_count}`. Best-effort — slow peer
+  becomes empty entry, never 5xxs. Verified live: NUC sees scanpi2's
+  UAL688 (United, 22350ft, 41.51N -72.12W) via Tailscale.
+- **Family Mesh widget enhanced**: now shows `✈ N` aircraft count per
+  peer (from federation aggregator) and clickable `Open →` button to
+  jump to that peer's dashboard. NUC's Mesh widget becomes the de-facto
+  fleet portal/manager: one place to see all 3 nodes' status, aircraft
+  totals, and direct dashboard links.
+
+**Updated drive-home state (post-pass-2):**
+
+✅ scanpi1 HackRF lit (GMRS/FRS 24ch)
+✅ NUC HackRF lit (Marine VHF + NOAA WX + AIS, 19ch)
+✅ NUC ysone (YS1) lit (902-928 MHz ISM sweep)
+✅ Federation mesh truly working end-to-end
+✅ Family Mesh widget shipped to all 3
+✅ Mesh widget shows peer aircraft count + clickable dashboard links
+✅ Cross-node ADS-B aggregation live (NUC sees dad's UAL688)
+✅ scanpi.local URL restored
+✅ socket bug fixed everywhere
+✅ Tailscale labels clean (scanpi1, scanpi2, nuc)
+🟡 NUC USRP B200-mini — still idle (needs scanpi USRP tool, not built)
+🟡 NUC 2nd NESDR — still idle (could host another OP25 system)
+🟡 ADS-B aircraft as PINS on Geo Map (currently in Skies widget list + new
+   federation aggregator; geo tool's Leaflet map doesn't render aircraft yet)
+🟡 ysone RFCAT spam on scanpi1+scanpi2 (no hardware there — needs gating)
+🟡 NUC federation bridge auto-mgmt warns 10s (needs profile knob)
+🟡 mosquitto reload from app fails (needs polkit/sudoers rule for app user)
+🟡 dad's phone end-to-end QC — not done; he needs to confirm he can hit `http://scanpi.local`
+
 ## NEXT SESSION: drive home (in priority order)
 
 **1. Light up scanpi1's HackRF (highest leverage, smallest scope).**
