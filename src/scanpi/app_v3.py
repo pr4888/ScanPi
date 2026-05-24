@@ -174,7 +174,12 @@ DASHBOARD_BODY = """
       <div style="font-size:11px;color:var(--green-dim);text-align:right" id="scanner-stats">— / — calls today · — TGs</div>
     </div>
 
-    <div class="scanner-panel" style="margin-top:14px" id="player-panel">
+    <div class="scanner-panel" style="margin-top:14px;position:relative" id="player-panel">
+      <div id="tune-overlay" style="display:none;position:absolute;inset:0;background:rgba(6,10,7,0.93);z-index:5;align-items:center;justify-content:center;flex-direction:column;cursor:pointer;border:1px solid var(--green-glow)">
+        <div style="font-size:48px;color:var(--green-glow);text-shadow:0 0 12px var(--green-glow);margin-bottom:8px">▶</div>
+        <div style="color:var(--green-glow);font-size:14px;letter-spacing:3px;text-transform:uppercase">Tap to listen</div>
+        <div style="color:var(--green-dim);font-size:11px;margin-top:6px">Browsers block autoplay until you interact</div>
+      </div>
       <h3>
         <span id="np-state" class="np-led">▶</span>
         Now Playing
@@ -359,6 +364,7 @@ let _smartMode = true;       // auto-advance into new calls
 let _userScrolled = false;   // suppress auto-scroll while user is browsing
 let _filterMode = "scan";    // scan | hold-tg | hold-town
 let _filterAnchor = null;    // label being held (TG name or town prefix)
+let _userHasGestured = false; // set true once user has clicked play / a row — unlocks autoplay
 
 // Rough "town" inference: first word of the TG name, lowercase.
 // "Groton Town PD" -> "groton", "Norwich Fire" -> "norwich", "CSP Troop D Dispatch" -> "csp".
@@ -404,7 +410,10 @@ function _itemIndexByCurrent() {
 function loadCall(it, autoplay = true) {
   if (!it || !it.has_clip) return;
   const player = document.getElementById("player");
-  const url = `/tools/${it.tool}/api/clip/${it.id}?_=${Date.now()}`;
+  // No cache-buster — clip URLs are content-addressable (call id won't change
+  // what the server returns). Cache-buster breaks browser audio progressive
+  // playback in some cases.
+  const url = `/tools/${it.tool}/api/clip/${it.id}`;
   // only swap src if it's a different clip — avoids re-fetching the same audio
   if (player.dataset.key !== _itemKey(it)) {
     player.src = url;
@@ -429,9 +438,31 @@ function loadCall(it, autoplay = true) {
   txEl.style.color = it.transcript ? "var(--green)" : "var(--green-deep)";
   document.getElementById("player-panel").classList.remove("disabled");
   _updateRowHighlights();
-  if (autoplay) {
-    player.play().catch(()=>{}); // ignore "user gesture required" on first auto
+  // Only actually call .play() if the user has interacted with the page at
+  // least once. Browsers block autoplay before any gesture, and swallowing
+  // the rejected Promise silently gives the "nothing happens" experience.
+  if (autoplay && _userHasGestured) {
+    player.play().catch(err => {
+      console.warn("audio play() blocked:", err);
+      _showTuneInOverlay();
+    });
+  } else if (autoplay && !_userHasGestured) {
+    // Surface the overlay so the user knows what to do.
+    _showTuneInOverlay();
   }
+}
+
+function _markUserGestured() {
+  if (_userHasGestured) return;
+  _userHasGestured = true;
+  const ov = document.getElementById("tune-overlay");
+  if (ov) ov.style.display = "none";
+}
+
+function _showTuneInOverlay() {
+  if (_userHasGestured) return;
+  const ov = document.getElementById("tune-overlay");
+  if (ov) ov.style.display = "flex";
 }
 
 function _updateRowHighlights() {
@@ -483,7 +514,7 @@ document.addEventListener("keydown", e => {
 window.addEventListener("DOMContentLoaded", () => {
   const p = document.getElementById("player");
   if (!p) return;
-  p.addEventListener("play", () => _playerStateLed("playing"));
+  p.addEventListener("play", () => { _markUserGestured(); _playerStateLed("playing"); });
   p.addEventListener("pause", () => _playerStateLed("paused"));
   p.addEventListener("ended", () => {
     _playerStateLed("idle");
@@ -505,9 +536,25 @@ window.addEventListener("DOMContentLoaded", () => {
   document.querySelectorAll(".filter-chip").forEach(chip => {
     chip.addEventListener("click", () => {
       if (chip.disabled) return;
+      _markUserGestured();
       _setFilterMode(chip.dataset.mode);
     });
   });
+  // Tap-to-listen overlay click → counts as gesture, then auto-plays latest
+  const ov = document.getElementById("tune-overlay");
+  if (ov) {
+    ov.addEventListener("click", () => {
+      _markUserGestured();
+      // play whatever is loaded; if nothing, load latest
+      const p = document.getElementById("player");
+      if (p.dataset.key) {
+        p.play().catch(()=>{});
+      } else {
+        const target = _items.find(it => it.has_clip && _passesFilter(it));
+        if (target) loadCall(target);
+      }
+    });
+  }
 });
 
 async function renderRecent(){
@@ -555,6 +602,7 @@ async function renderRecent(){
     // Wire row clicks via delegation (rebuilt each render but handler attaches fresh)
     log.querySelectorAll(".call-row").forEach(row => {
       row.addEventListener("click", () => {
+        _markUserGestured(); // row click counts as the gesture that unlocks autoplay
         const it = _findItemByKey(row.dataset.key);
         if (it) loadCall(it);
       });
