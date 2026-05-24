@@ -90,16 +90,36 @@ DASHBOARD_BODY = """
   .led.bad { color:#ff6b6b; }
   .led.bad .dot { background:#ff6b6b; box-shadow:0 0 6px #ff6b6b; }
 
-  /* recent calls log */
-  #recent-log { max-height:420px; overflow-y:auto; }
-  .call-row { display:grid; grid-template-columns: 70px 1fr 70px 170px; gap:8px; padding:6px 0; border-bottom:1px dashed var(--border); font-size:12px; align-items:center; }
+  /* filter chips */
+  .filter-chip { background:transparent; border:1px solid var(--border); color:var(--green-dim); padding:4px 10px; font-family:inherit; font-size:11px; letter-spacing:1px; text-transform:uppercase; cursor:pointer; }
+  .filter-chip:hover:not(:disabled) { color:var(--green); border-color:var(--green-dim); }
+  .filter-chip.active { color:var(--green-glow); border-color:var(--green-glow); background:rgba(0,255,102,0.08); }
+  .filter-chip:disabled { opacity:0.4; cursor:not-allowed; }
+  .call-row.filtered-out { opacity:0.35; }
+  .call-row.filtered-out .play-icon { color:var(--green-deep); }
+
+  /* now-playing player */
+  .np-led { color:var(--green-dim); margin-right:8px; }
+  .np-led.playing { color:var(--green-glow); text-shadow:0 0 6px var(--green-glow); }
+  .np-led.paused { color:var(--amber); }
+  #player-panel.disabled #np-tg { color:var(--green-deep); }
+  audio#player::-webkit-media-controls-panel { background-color: var(--bg-panel); }
+
+  /* recent calls log — rows are clickable, no inline audio */
+  #recent-log { max-height:440px; overflow-y:auto; }
+  .call-row { display:grid; grid-template-columns: 28px 70px 1fr 60px; gap:8px; padding:8px 6px; border-bottom:1px dashed var(--border); font-size:12px; align-items:center; cursor:pointer; transition:background 0.1s; }
+  .call-row:hover { background:rgba(111,255,157,0.06); }
+  .call-row.playing { background:rgba(0,255,102,0.10); border-left:3px solid var(--green-glow); padding-left:3px; }
+  .call-row .play-icon { color:var(--green-dim); font-size:13px; text-align:center; }
+  .call-row.playing .play-icon { color:var(--green-glow); }
   .call-row .ts { color:var(--amber); font-variant-numeric:tabular-nums; font-family: "Consolas",monospace; }
   .call-row .label { color:var(--green); }
   .call-row .label .src { color:var(--green-dim); font-size:10px; text-transform:uppercase; letter-spacing:1px; margin-right:6px; }
   .call-row .dur { color:var(--green-dim); font-variant-numeric:tabular-nums; font-size:11px; text-align:right; }
-  .call-row audio { height:24px; width:170px; }
-  .call-tx { color:var(--green); margin-top:2px; font-size:11px; padding-left:78px; font-style:italic; }
+  .call-tx { color:var(--green); margin-top:2px; font-size:11px; padding-left:106px; font-style:italic; }
   .call-tx.empty { color:var(--green-deep); }
+  /* mute the row's tx preview on small screens */
+  @media (max-width: 600px) { .call-tx { padding-left:8px; font-size:10px; } }
 
   /* aircraft panel */
   #aircraft-list { font-family: "Consolas",monospace; font-size:12px; }
@@ -154,8 +174,32 @@ DASHBOARD_BODY = """
       <div style="font-size:11px;color:var(--green-dim);text-align:right" id="scanner-stats">— / — calls today · — TGs</div>
     </div>
 
+    <div class="scanner-panel" style="margin-top:14px" id="player-panel">
+      <h3>
+        <span id="np-state" class="np-led">▶</span>
+        Now Playing
+        <span id="np-mode" style="float:right;color:var(--amber-dim);font-weight:normal;font-size:10px;letter-spacing:1px">SMART · auto-advance</span>
+      </h3>
+      <div id="np-meta" style="font-size:13px;color:var(--green);margin:6px 0">
+        <span id="np-tg">(nothing queued — click a call below or wait for live)</span>
+        <span id="np-tool" style="color:var(--green-dim);font-size:10px;text-transform:uppercase;letter-spacing:1px;margin-left:8px"></span>
+        <span id="np-ts" style="color:var(--amber);float:right;font-variant-numeric:tabular-nums"></span>
+      </div>
+      <div id="np-tx" style="color:var(--green);font-size:12px;font-style:italic;min-height:18px;margin-bottom:8px">…</div>
+      <audio id="player" preload="metadata" style="width:100%;height:40px"></audio>
+      <div style="font-size:10px;color:var(--green-dim);margin-top:6px;letter-spacing:1px">
+        SPACE = play/pause · J = prev call · K = next call · L = jump to newest · M = mute · S = toggle smart auto-advance
+      </div>
+    </div>
+
     <div class="scanner-panel" style="margin-top:14px">
       <h3>Recent calls <span id="feed-count" style="float:right;color:var(--amber);font-weight:normal;letter-spacing:1px"></span></h3>
+      <div id="filter-bar" style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 10px;font-size:11px">
+        <button class="filter-chip active" data-mode="scan">SCAN ALL</button>
+        <button class="filter-chip" data-mode="hold-tg" id="chip-hold-tg" disabled>HOLD TG</button>
+        <button class="filter-chip" data-mode="hold-town" id="chip-hold-town" disabled>HOLD TOWN</button>
+        <span style="color:var(--green-dim);font-size:10px;align-self:center;margin-left:6px" id="filter-hint">(click a call to enable HOLD)</span>
+      </div>
       <div id="recent-log"><div class="ac-empty">Loading…</div></div>
     </div>
   </div>
@@ -300,7 +344,172 @@ async function renderScanner(){
   }
 }
 
-// ── Recent calls (combined across tools, with audio) ──
+// ── Persistent now-playing player + clickable recent calls log ──
+// One <audio> element lives at #player and is NEVER torn down by list refresh.
+// Each row is a clickable button that loads its call into the player.
+// Smart mode (default on): when the current call ends, auto-advance to the
+// next newer call as soon as it arrives. Press S to toggle, SPACE for
+// play/pause, J/K = prev/next, L = jump to latest, M = mute.
+
+let _items = [];             // current ordered list of calls (newest first)
+let _currentId = null;       // id of the call loaded in the player
+let _currentToolId = null;
+let _currentLabel = null;    // label of the currently-playing call (for HOLD modes)
+let _smartMode = true;       // auto-advance into new calls
+let _userScrolled = false;   // suppress auto-scroll while user is browsing
+let _filterMode = "scan";    // scan | hold-tg | hold-town
+let _filterAnchor = null;    // label being held (TG name or town prefix)
+
+// Rough "town" inference: first word of the TG name, lowercase.
+// "Groton Town PD" -> "groton", "Norwich Fire" -> "norwich", "CSP Troop D Dispatch" -> "csp".
+// Good enough for the common case; users can manually pick a different TG to re-anchor.
+function _townOf(label) {
+  if (!label) return null;
+  const m = String(label).trim().match(/^([A-Za-z]+)/);
+  return m ? m[1].toLowerCase() : null;
+}
+function _passesFilter(it) {
+  if (_filterMode === "scan" || !_filterAnchor) return true;
+  if (_filterMode === "hold-tg") return (it.label === _filterAnchor);
+  if (_filterMode === "hold-town") return (_townOf(it.label) === _filterAnchor);
+  return true;
+}
+function _setFilterMode(mode) {
+  // mode: "scan" | "hold-tg" | "hold-town"
+  _filterMode = mode;
+  if (mode === "scan") _filterAnchor = null;
+  else if (mode === "hold-tg") _filterAnchor = _currentLabel;
+  else if (mode === "hold-town") _filterAnchor = _townOf(_currentLabel);
+  // update chip visuals
+  document.querySelectorAll(".filter-chip").forEach(c => {
+    c.classList.toggle("active", c.dataset.mode === mode);
+  });
+  const hint = document.getElementById("filter-hint");
+  if (mode === "scan") hint.textContent = "(all talkgroups · click a call to enable HOLD)";
+  else if (mode === "hold-tg") hint.textContent = `holding TG: ${_filterAnchor || "(none)"}`;
+  else if (mode === "hold-town") hint.textContent = `holding town: ${_filterAnchor || "(none)"}`;
+  renderRecent(); // re-render to show filter highlights
+}
+
+function _itemKey(it) { return it.tool + ":" + it.id; }
+function _findItemByKey(key) {
+  for (const it of _items) if (_itemKey(it) === key) return it;
+  return null;
+}
+function _itemIndexByCurrent() {
+  if (_currentId == null) return -1;
+  return _items.findIndex(it => it.id === _currentId && it.tool === _currentToolId);
+}
+
+function loadCall(it, autoplay = true) {
+  if (!it || !it.has_clip) return;
+  const player = document.getElementById("player");
+  const url = `/tools/${it.tool}/api/clip/${it.id}?_=${Date.now()}`;
+  // only swap src if it's a different clip — avoids re-fetching the same audio
+  if (player.dataset.key !== _itemKey(it)) {
+    player.src = url;
+    player.dataset.key = _itemKey(it);
+    player.load();
+  }
+  _currentId = it.id;
+  _currentToolId = it.tool;
+  _currentLabel = it.label;
+  // enable hold chips now that we have something to anchor to
+  document.getElementById("chip-hold-tg").disabled = false;
+  document.getElementById("chip-hold-town").disabled = false;
+  // if a HOLD mode is active, keep the anchor in sync if the user clicked a different call to re-anchor
+  if (_filterMode === "hold-tg") _filterAnchor = it.label;
+  else if (_filterMode === "hold-town") _filterAnchor = _townOf(it.label);
+  document.getElementById("np-tg").textContent = it.label || ("TG " + it.id);
+  document.getElementById("np-tool").textContent = it.tool;
+  document.getElementById("np-ts").textContent = new Date(it.ts*1000).toLocaleTimeString([], {hour12:false});
+  const txEl = document.getElementById("np-tx");
+  txEl.textContent = it.transcript ? '"' + it.transcript + '"' : "(no transcript)";
+  txEl.style.fontStyle = it.transcript ? "italic" : "normal";
+  txEl.style.color = it.transcript ? "var(--green)" : "var(--green-deep)";
+  document.getElementById("player-panel").classList.remove("disabled");
+  _updateRowHighlights();
+  if (autoplay) {
+    player.play().catch(()=>{}); // ignore "user gesture required" on first auto
+  }
+}
+
+function _updateRowHighlights() {
+  const rows = document.querySelectorAll("#recent-log .call-row");
+  rows.forEach(r => {
+    const isCur = (_currentId != null && r.dataset.id == String(_currentId) && r.dataset.tool === _currentToolId);
+    r.classList.toggle("playing", isCur);
+  });
+}
+
+function _playerStateLed(state) {
+  const el = document.getElementById("np-state");
+  el.classList.remove("playing","paused");
+  if (state === "playing") { el.textContent = "▶"; el.classList.add("playing"); }
+  else if (state === "paused") { el.textContent = "⏸"; el.classList.add("paused"); }
+  else { el.textContent = "■"; }
+}
+
+function _nextItemAfterCurrent() {
+  // "newer than current" is index-1 because list is newest-first
+  const i = _itemIndexByCurrent();
+  if (i <= 0) return null;
+  for (let k = i - 1; k >= 0; k--) if (_items[k].has_clip && _passesFilter(_items[k])) return _items[k];
+  return null;
+}
+function _prevItemBeforeCurrent() {
+  const i = _itemIndexByCurrent();
+  const start = (i < 0) ? 0 : (i + 1);
+  for (let k = start; k < _items.length; k++) if (_items[k].has_clip && _passesFilter(_items[k])) return _items[k];
+  return null;
+}
+
+// keyboard shortcuts
+document.addEventListener("keydown", e => {
+  if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
+  const p = document.getElementById("player");
+  if (e.code === "Space") { e.preventDefault(); if (p.paused) p.play(); else p.pause(); }
+  else if (e.key === "j" || e.key === "J") { const n = _prevItemBeforeCurrent(); if (n) loadCall(n); }
+  else if (e.key === "k" || e.key === "K") { const n = _nextItemAfterCurrent(); if (n) loadCall(n); }
+  else if (e.key === "l" || e.key === "L") { if (_items.length && _items[0].has_clip) loadCall(_items[0]); }
+  else if (e.key === "m" || e.key === "M") { p.muted = !p.muted; }
+  else if (e.key === "s" || e.key === "S") {
+    _smartMode = !_smartMode;
+    document.getElementById("np-mode").textContent = _smartMode ? "SMART · auto-advance" : "MANUAL";
+  }
+});
+
+// player event handlers
+window.addEventListener("DOMContentLoaded", () => {
+  const p = document.getElementById("player");
+  if (!p) return;
+  p.addEventListener("play", () => _playerStateLed("playing"));
+  p.addEventListener("pause", () => _playerStateLed("paused"));
+  p.addEventListener("ended", () => {
+    _playerStateLed("idle");
+    if (_smartMode) {
+      // try to advance to next-newer call (if one has arrived)
+      const n = _nextItemAfterCurrent();
+      if (n) setTimeout(() => loadCall(n), 250);
+    }
+  });
+  p.addEventListener("error", () => {
+    document.getElementById("np-tx").textContent = "(playback error — clip may still be transcoding)";
+  });
+  // Detect user scrolling the call list (so we don't yank their view on refresh)
+  const log = document.getElementById("recent-log");
+  if (log) {
+    log.addEventListener("scroll", () => { _userScrolled = log.scrollTop > 20; });
+  }
+  // Filter chip handlers
+  document.querySelectorAll(".filter-chip").forEach(chip => {
+    chip.addEventListener("click", () => {
+      if (chip.disabled) return;
+      _setFilterMode(chip.dataset.mode);
+    });
+  });
+});
+
 async function renderRecent(){
   try {
     const toolsResp = await fetch("/api/tools").then(r=>r.json());
@@ -318,29 +527,51 @@ async function renderRecent(){
       } catch(_) {}
     }
     items.sort((a,b) => b.ts - a.ts);
-    const top = items.slice(0, 30);
+    const top = items.slice(0, 40);
+    const prevTop = _items[0];
+    _items = top;
     document.getElementById("feed-count").textContent = items.length+" events";
     const log = document.getElementById("recent-log");
     if(!top.length){
       log.innerHTML = '<div class="ac-empty">(quiet)</div>';
       return;
     }
+    // Build rows without inline audio (player is at the top, persistent)
     log.innerHTML = top.map(it => {
       const dur = it.duration != null ? (it.duration < 60 ? it.duration.toFixed(1)+"s" : (it.duration/60).toFixed(1)+"m") : "—";
       const ts = new Date(it.ts*1000).toLocaleTimeString([], {hour12:false});
-      const audio = it.has_clip
-        ? `<audio controls preload="none" src="/tools/${it.tool}/api/clip/${it.id}"></audio>`
-        : '<span style="color:var(--green-deep);font-size:10px">no audio</span>';
+      const icon = it.has_clip ? "▶" : "·";
+      const filterClass = _passesFilter(it) ? "" : " filtered-out";
       const tx = it.transcript
-        ? `<div class="call-tx">"${it.transcript.replace(/</g,'&lt;')}"</div>`
-        : `<div class="call-tx empty">(no transcript)</div>`;
-      return `<div class="call-row">
+        ? `<div class="call-tx${filterClass}">"${it.transcript.replace(/</g,'&lt;')}"</div>`
+        : `<div class="call-tx empty${filterClass}">(no transcript)</div>`;
+      return `<div class="call-row${filterClass}" data-id="${it.id}" data-tool="${it.tool}" data-key="${_itemKey(it)}">
+        <span class="play-icon">${icon}</span>
         <span class="ts">${ts}</span>
         <span class="label"><span class="src">${it.tool}</span>${it.label}</span>
         <span class="dur">${dur}</span>
-        <span>${audio}</span>
       </div>${tx}`;
     }).join("");
+    // Wire row clicks via delegation (rebuilt each render but handler attaches fresh)
+    log.querySelectorAll(".call-row").forEach(row => {
+      row.addEventListener("click", () => {
+        const it = _findItemByKey(row.dataset.key);
+        if (it) loadCall(it);
+      });
+    });
+    _updateRowHighlights();
+    // Smart-mode autoplay: if a NEW newer call arrived AND it passes the filter
+    // AND player is idle/ended/never-started, start it.
+    if (_smartMode && top[0] && (!prevTop || prevTop.id !== top[0].id || prevTop.tool !== top[0].tool)) {
+      const p = document.getElementById("player");
+      const idle = (!_currentId) || p.ended || p.paused && p.currentTime === 0;
+      // pick the newest filter-passing call (not necessarily top[0] if HOLD is active)
+      const target = top.find(it => it.has_clip && _passesFilter(it));
+      if (idle && target) {
+        loadCall(target);
+      }
+    }
+    if (!_userScrolled) log.scrollTop = 0;
   } catch(e){
     document.getElementById("recent-log").innerHTML = '<div class="ac-empty">feed error: '+e+'</div>';
   }
