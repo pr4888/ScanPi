@@ -19,6 +19,12 @@ from ..gmrs.transcriber import TranscribeJob, TranscriptionWorker
 from .bridge import ActiveCall, OP25Bridge, BridgeConfig
 from .channels import classify, load_talkgroups
 from .db import OP25DB
+# Watchdog logic lives in its own module so tests can exercise it without
+# pulling in fastapi or the decoder bridge.  Re-export for back-compat.
+from .watchdog import (  # noqa: F401 — public re-exports
+    evaluate_watchdog,
+    silence_threshold_s as _silence_threshold_s,
+)
 
 log = logging.getLogger(__name__)
 
@@ -261,15 +267,30 @@ class OP25Tool(Tool):
                 healthy = False
                 msg = "decoder died — watchdog will respawn"
             else:
-                msg = f"active calls: {len(snap['active_calls'])}"
+                active = snap.get("active_calls") or []
+                msg = f"active calls: {len(active)}"
                 if snap.get("cc_freq_mhz"):
                     msg += f" · cc {snap['cc_freq_mhz']:.5f} MHz"
-                started = snap.get("started_at") or time.time()
-                uptime = time.time() - started
-                # Warn if no calls in 15m AND uptime >15m (i.e., past warmup)
-                if uptime > 900 and (not last or time.time() - last > 900):
-                    healthy = False
-                    msg += " · ⚠ no calls in 15m (check signal?)"
+                # If a call is in-flight or has just opened, treat that as
+                # the most recent activity — clears a false-trip immediately
+                # without waiting for the call to close + DB update.
+                #   last  = max(last closed call's end_ts,
+                #               any active call's start_ts)
+                if active:
+                    most_recent_active = max(c.get("start_ts", 0.0) for c in active)
+                    if not last or most_recent_active > last:
+                        last = most_recent_active
+                # Time-of-day aware silence threshold + CC-hunting gate.
+                # See evaluate_watchdog() docstring above for the rules.
+                # Use the local clock (system tz) so "night" matches the
+                # real human dispatch schedule on the Pi.
+                healthy, suffix = evaluate_watchdog(
+                    now_ts=time.time(),
+                    last_call_ts=last,
+                    started_at=snap.get("started_at"),
+                    cc_hunting=bool(snap.get("cc_hunting")),
+                )
+                msg += suffix
                 if snap.get("restart_count", 0) > 0:
                     msg += f" · restarts: {snap['restart_count']}"
         else:
@@ -316,6 +337,38 @@ class OP25Tool(Tool):
             "all_time_count": self._db.all_time_count(),
         }
 
+    # --- helpers --------------------------------------------------------
+
+    # Per-spec: priority 1-3 = "high" (1=dispatch, 2=tac, 3=interop), 4 =
+    # service/utility / "low" — and unknown TGs default to 5 (normal) so
+    # the UI sort + auto-advance behavior degrades gracefully.
+    DEFAULT_PRIORITY = 5
+
+    def _priority_for(self, tgid: int | None) -> int:
+        if tgid is None:
+            return self.DEFAULT_PRIORITY
+        try:
+            tg = self._talkgroups.get(int(tgid))
+        except (TypeError, ValueError):
+            return self.DEFAULT_PRIORITY
+        if not tg:
+            return self.DEFAULT_PRIORITY
+        p = tg.get("priority")
+        if not isinstance(p, int) or p < 1:
+            return self.DEFAULT_PRIORITY
+        return int(p)
+
+    def _attach_priority(self, calls: list[dict]) -> list[dict]:
+        """Enrich each call dict with `priority` from the talkgroups TSV.
+
+        Joined at API time rather than persisted on the DB row so users can
+        re-edit clmrn_talkgroups.tsv and have it take effect without a DB
+        migration. The price is one dict lookup per call — cheap.
+        """
+        for c in calls:
+            c["priority"] = self._priority_for(c.get("tgid"))
+        return calls
+
     # --- API ------------------------------------------------------------
 
     def api_router(self):
@@ -325,7 +378,12 @@ class OP25Tool(Tool):
         def live():
             if self._bridge is None:
                 return {"running": False, "active_calls": []}
-            return self._bridge.snapshot()
+            snap = self._bridge.snapshot()
+            # Decorate active calls with priority so the dashboard's
+            # Now-Receiving block can shade by urgency too.
+            for ac in snap.get("active_calls") or []:
+                ac["priority"] = self._priority_for(ac.get("tgid"))
+            return snap
 
         @r.get("/stats")
         def stats(hours: float = 24.0):
@@ -344,8 +402,9 @@ class OP25Tool(Tool):
                     "ORDER BY start_ts DESC LIMIT ?",
                     (tgid, limit),
                 ).fetchall()
-                return {"calls": [dict(r) for r in rows], "tgid": tgid}
-            return {"calls": self._db.recent(limit)}
+                calls = [dict(r) for r in rows]
+                return {"calls": self._attach_priority(calls), "tgid": tgid}
+            return {"calls": self._attach_priority(self._db.recent(limit))}
 
         @r.get("/talkgroups")
         def talkgroups():

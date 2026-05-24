@@ -129,9 +129,25 @@ DASHBOARD_BODY = """
   .call-row .ts { color:var(--amber); font-variant-numeric:tabular-nums; font-family: "Consolas",monospace; }
   .call-row .label { color:var(--green); }
   .call-row .label .src { color:var(--green-dim); font-size:10px; text-transform:uppercase; letter-spacing:1px; margin-right:6px; }
+  .call-row .label .prio { color:var(--amber-dim); font-size:9px; text-transform:uppercase; letter-spacing:1px; margin-left:6px; padding:1px 5px; border:1px solid var(--border); border-radius:2px; }
   .call-row .dur { color:var(--green-dim); font-variant-numeric:tabular-nums; font-size:11px; text-align:right; }
   .call-tx { color:var(--green); margin-top:2px; font-size:11px; padding-left:112px; font-style:italic; }
   .call-tx.empty { color:var(--green-deep); }
+
+  /* Per-TG priority shading — priority 1 = dispatch (always cut through),
+     2 = tac, 3 = interop, 4 = service/utility (deprio), 5+ = unknown/normal.
+     Greens glow for hi-prio, dim for lo-prio so scanning the list reads
+     "who's doing real work right now". */
+  .call-row[data-prio="1"] { background:rgba(0,255,102,0.05); box-shadow:inset 3px 0 0 var(--green-glow); }
+  .call-row[data-prio="1"]:hover { background:rgba(0,255,102,0.12); }
+  .call-row[data-prio="1"] .label { color:var(--green-glow); text-shadow:0 0 4px rgba(0,255,102,0.4); }
+  .call-row[data-prio="1"] .label .prio { color:var(--green-glow); border-color:var(--green-glow); }
+  .call-row[data-prio="2"] .label .prio { color:var(--green); border-color:var(--green-dim); }
+  .call-row[data-prio="3"] .label .prio { color:var(--amber); border-color:var(--amber-dim); }
+  .call-row[data-prio="4"] { opacity:0.55; }
+  .call-row[data-prio="4"]:hover { opacity:0.85; }
+  .call-row[data-prio="4"] .label .prio { color:var(--green-deep); }
+  .call-tx[data-prio="4"] { opacity:0.55; }
   /* mute the row's tx preview on small screens */
   @media (max-width: 600px) { .call-tx { padding-left:8px; font-size:10px; } }
 
@@ -413,7 +429,8 @@ async function renderScanner(){
 // next newer call as soon as it arrives. Press S to toggle, SPACE for
 // play/pause, J/K = prev/next, L = jump to latest, M = mute.
 
-let _items = [];             // current ordered list of calls (newest first)
+let _items = [];             // current ordered list of calls (priority + ts)
+let _newestChronoItem = null; // most recent by start_ts — used to detect new arrivals (priority sort would mask them)
 let _currentId = null;       // id of the call loaded in the player
 let _currentToolId = null;
 let _currentLabel = null;    // label of the currently-playing call (for HOLD modes)
@@ -764,6 +781,36 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 });
 
+// Priority normalization: 1=dispatch (always cut through), 2=tac,
+// 3=interop, 4=service/utility (deprio — explicitly lowest), 5+ =
+// unknown/normal ("play normally").  Unknown TGs / non-numeric / missing
+// field → 5 (treated as normal).
+function _prioOf(it) {
+  const p = parseInt(it && it.priority, 10);
+  if (!isFinite(p) || p < 1) return 5;
+  return p;
+}
+// Sort key: three buckets — high (1-3), normal (5+ / unknown), deprio (4).
+// Within each bucket, sort by priority number then newest-first.
+//   - high bucket has finer ordering: P1 above P2 above P3.
+//   - normal bucket is just newest-first (P5 default).
+//   - deprio bucket is always last (P4 = "only if nothing else is going on").
+// Spec: priority 1 calls float to the top BUT still time-ordered within
+// their bucket; priority ≥4 calls drop below 1-3 calls even if newer. P5
+// behaves like P3-ish (play normally) but sits below the high bucket.
+function _bucketOf(p) {
+  if (p <= 3) return 0;       // high
+  if (p === 4) return 2;      // deprio (intentionally below normal)
+  return 1;                   // normal (5+ / unknown)
+}
+function _sortKey(a, b) {
+  const pa = _prioOf(a), pb = _prioOf(b);
+  const ba = _bucketOf(pa), bb = _bucketOf(pb);
+  if (ba !== bb) return ba - bb;
+  if (pa !== pb) return pa - pb;
+  return b.ts - a.ts;
+}
+
 async function renderRecent(){
   try {
     const toolsResp = await fetch("/api/tools").then(r=>r.json());
@@ -777,12 +824,22 @@ async function renderRecent(){
           label:e.tg_name || ("Ch "+e.channel) || "(unlabeled)",
           duration:e.duration_s, transcript:e.transcript,
           id:e.id, has_clip:!!e.clip_path,
+          priority: e.priority,
         });
       } catch(_) {}
     }
-    items.sort((a,b) => b.ts - a.ts);
+    // Two views: chronological (for newest-arrival detection) and display
+    // (sorted by priority then ts). _items keeps the display order so that
+    // J/K next/prev navigate exactly what the user sees.
+    const chronoSorted = [...items].sort((a,b) => b.ts - a.ts);
+    items.sort(_sortKey);
     const top = items.slice(0, 40);
-    const prevTop = _items[0];
+    // Track the chronologically-newest item for "did a new call arrive?"
+    // checks — without this, sorting by priority would mask new low-prio
+    // arrivals.
+    const newestChrono = chronoSorted[0] || null;
+    const prevNewest = _newestChronoItem;
+    _newestChronoItem = newestChrono;
     _items = top;
     document.getElementById("feed-count").textContent = items.length+" events";
     const log = document.getElementById("recent-log");
@@ -792,11 +849,14 @@ async function renderRecent(){
     }
     // Group consecutive same-TG calls into conversations (research item #6).
     // Each group's data-key uses the FIRST call's tool+id — stable across
-    // refresh as long as that first call is still in the window.
+    // refresh as long as that first call is still in the window. Group also
+    // carries the priority of its anchor call (from improve-watchdog-priority)
+    // so HOLD-TG / smart-mode interrupt logic can act on whole conversations.
     const groups = groupCalls(top, _CONV_WINDOW_S);
     const fmtDur = d => d == null ? "—" : (d < 60 ? d.toFixed(1)+"s" : (d/60).toFixed(1)+"m");
     log.innerHTML = groups.map(g => {
       const first = g.calls[0];
+      const prio = _prioOf(first);
       const dur = fmtDur(g.duration);
       const ts = new Date(g.ts*1000).toLocaleTimeString([], {hour12:false});
       const icon = first.has_clip ? "▶" : "·";
@@ -810,10 +870,13 @@ async function renderRecent(){
       const badge = g.count >= 2
         ? `<span class="conv-badge${isExpanded?' expanded':''}" data-conv-key="${g.key}" title="${g.count} back-to-back calls — click to expand">[+${g.count}]</span>`
         : "";
+      // Show the priority chip only when the tool actually supplied one
+      // (so GMRS rows — which have no TG priority — don't get a stale "P5").
+      const prioChip = (first.priority != null) ? `<span class="prio">P${prio}</span>` : "";
       const txEsc = (g.transcript || "").replace(/</g,'&lt;');
       const tx = txEsc
-        ? `<div class="call-tx${filterClass}">"${txEsc}"</div>`
-        : `<div class="call-tx empty${filterClass}">(no transcript)</div>`;
+        ? `<div class="call-tx${filterClass}" data-prio="${prio}">"${txEsc}"</div>`
+        : `<div class="call-tx empty${filterClass}" data-prio="${prio}">(no transcript)</div>`;
       // Children: render only when expanded, but always present in markup so
       // the per-call click handler is in place. Hidden via CSS display:none.
       let children = "";
@@ -822,7 +885,8 @@ async function renderRecent(){
           const cIcon = c.has_clip ? "▶" : "·";
           const cTs = new Date(c.ts*1000).toLocaleTimeString([], {hour12:false});
           const cDur = fmtDur(c.duration);
-          return `<div class="conv-child${catClass}" data-id="${c.id}" data-tool="${c.tool}" data-key="${_itemKey(c)}">
+          const cPrio = _prioOf(c);
+          return `<div class="conv-child${catClass}" data-id="${c.id}" data-tool="${c.tool}" data-key="${_itemKey(c)}" data-prio="${cPrio}">
             <span class="play-icon">${cIcon}</span>
             <span class="ts">${cTs}</span>
             <span class="label">${(c.transcript || "(no transcript)").replace(/</g,'&lt;')}</span>
@@ -831,10 +895,10 @@ async function renderRecent(){
         }).join("");
         children = `<div class="conv-children" data-conv-children="${g.key}" style="display:${isExpanded?'block':'none'}">${childRows}</div>`;
       }
-      return `<div class="call-row${filterClass}${catClass}" data-id="${first.id}" data-tool="${first.tool}" data-key="${_itemKey(first)}" data-conv-key="${g.key}" data-conv-count="${g.count}">
+      return `<div class="call-row${filterClass}${catClass}" data-id="${first.id}" data-tool="${first.tool}" data-key="${_itemKey(first)}" data-conv-key="${g.key}" data-conv-count="${g.count}" data-prio="${prio}">
         <span class="play-icon">${icon}</span>
         <span class="ts">${ts}</span>
-        <span class="label">${badge}<span class="src">${g.tool}</span>${g.label}</span>
+        <span class="label">${badge}<span class="src">${g.tool}</span>${g.label}${prioChip}</span>
         <span class="dur">${dur}</span>
       </div>${tx}${children}`;
     }).join("");
@@ -869,15 +933,44 @@ async function renderRecent(){
       });
     });
     _updateRowHighlights();
-    // Smart-mode autoplay: if a NEW newer call arrived AND it passes the filter
-    // AND player is idle/ended/never-started, start it.
-    if (_smartMode && top[0] && (!prevTop || prevTop.id !== top[0].id || prevTop.tool !== top[0].tool)) {
+    // Smart-mode auto-advance + priority interrupt.
+    //
+    // Two distinct cases:
+    //   (a) Player is idle (nothing playing or finished) → start the highest-
+    //       priority filter-passing call. Uses _items which is already sorted
+    //       so [0] is the right target.
+    //   (b) A high-priority (1-3) call JUST ARRIVED AND it outranks the
+    //       currently-playing call → INTERRUPT and switch to the arrival.
+    //       Per spec, P1 cuts through a P4 mid-playback. Only the freshly-
+    //       arrived call drives interrupts (an old P1 sitting in the list
+    //       shouldn't re-interrupt every 4s refresh tick).
+    if (_smartMode) {
       const p = document.getElementById("player");
-      const idle = (!_currentId) || p.ended || p.paused && p.currentTime === 0;
-      // pick the newest filter-passing call (not necessarily top[0] if HOLD is active)
-      const target = top.find(it => it.has_clip && _passesFilter(it));
-      if (idle && target) {
-        loadCall(target);
+      const idle = (!_currentId) || p.ended || (p.paused && p.currentTime === 0);
+      // Idle target: most-urgent filter-passing call with audio.
+      const idleTarget = _items.find(it => it.has_clip && _passesFilter(it));
+
+      const newArrived = newestChrono && (!prevNewest
+          || prevNewest.id !== newestChrono.id
+          || prevNewest.tool !== newestChrono.tool);
+
+      if (idle && idleTarget) {
+        loadCall(idleTarget);
+      } else if (newArrived && newestChrono && newestChrono.has_clip
+                && _passesFilter(newestChrono)
+                && _currentId != null
+                && (newestChrono.id !== _currentId
+                    || newestChrono.tool !== _currentToolId)) {
+        // Find the priority of the currently-playing call.
+        const cur = _items.find(it => it.id === _currentId && it.tool === _currentToolId)
+                 || chronoSorted.find(it => it.id === _currentId && it.tool === _currentToolId);
+        const curPrio = cur ? _prioOf(cur) : 5;
+        const arrPrio = _prioOf(newestChrono);
+        // Interrupt only when the arrival is strictly higher priority
+        // (lower number) AND in the high-priority bucket (1-3).
+        if (arrPrio < curPrio && arrPrio <= 3) {
+          loadCall(newestChrono);
+        }
       }
     }
     if (!_userScrolled) log.scrollTop = 0;
