@@ -183,8 +183,14 @@ DASHBOARD_BODY = """
       <h3>
         <span id="np-state" class="np-led">▶</span>
         Now Playing
-        <span id="np-mode" style="float:right;color:var(--amber-dim);font-weight:normal;font-size:10px;letter-spacing:1px">SMART · auto-advance</span>
+        <span id="np-mode" style="float:right;color:var(--amber-dim);font-weight:normal;font-size:10px;letter-spacing:1px">SMART · ● live</span>
       </h3>
+      <div id="playback-mode-bar" style="display:flex;gap:6px;flex-wrap:wrap;margin:4px 0 8px;font-size:11px;align-items:center">
+        <button class="filter-chip" data-pmode="latest">LATEST</button>
+        <button class="filter-chip active" data-pmode="smart">SMART</button>
+        <button class="filter-chip" data-pmode="catchup">CATCH-UP</button>
+        <span id="np-queue-depth" style="color:var(--green-dim);font-size:10px;letter-spacing:1px;margin-left:6px">● live</span>
+      </div>
       <div id="np-meta" style="font-size:13px;color:var(--green);margin:6px 0">
         <span id="np-tg">(nothing queued — click a call below or wait for live)</span>
         <span id="np-tool" style="color:var(--green-dim);font-size:10px;text-transform:uppercase;letter-spacing:1px;margin-left:8px"></span>
@@ -193,7 +199,7 @@ DASHBOARD_BODY = """
       <div id="np-tx" style="color:var(--green);font-size:12px;font-style:italic;min-height:18px;margin-bottom:8px">…</div>
       <audio id="player" preload="metadata" style="width:100%;height:40px"></audio>
       <div style="font-size:10px;color:var(--green-dim);margin-top:6px;letter-spacing:1px">
-        SPACE = play/pause · J = prev call · K = next call · L = jump to newest · M = mute · S = toggle smart auto-advance
+        SPACE = play/pause · J = prev call · K = next call · L = jump to newest · M = mute · S = cycle playback mode
       </div>
     </div>
 
@@ -352,15 +358,29 @@ async function renderScanner(){
 // ── Persistent now-playing player + clickable recent calls log ──
 // One <audio> element lives at #player and is NEVER torn down by list refresh.
 // Each row is a clickable button that loads its call into the player.
-// Smart mode (default on): when the current call ends, auto-advance to the
-// next newer call as soon as it arrives. Press S to toggle, SPACE for
-// play/pause, J/K = prev/next, L = jump to latest, M = mute.
+//
+// Playback modes (Broadcastify-style three-way):
+//   - latest : any new call interrupts whatever's playing (always near-live).
+//   - smart  : queue new calls while one is playing; advance through queue
+//              when current ends; idle ("● live") once caught up.
+//   - catchup: like smart, but never skip — every call after the catch-up
+//              anchor gets played in order even if hours behind.
+// Press S to cycle modes. SPACE/J/K/L/M = play-pause / prev / next / jump-latest / mute.
 
 let _items = [];             // current ordered list of calls (newest first)
 let _currentId = null;       // id of the call loaded in the player
 let _currentToolId = null;
 let _currentLabel = null;    // label of the currently-playing call (for HOLD modes)
-let _smartMode = true;       // auto-advance into new calls
+const _PLAYBACK_MODES = ["latest", "smart", "catchup"];
+let _playbackMode = "smart"; // "latest" | "smart" | "catchup"
+// _catchupAnchorTs: in catch-up mode, the timestamp we promised to play
+// forward from. Set when catch-up mode is activated (or when a call ends in
+// catch-up mode, it becomes that call's ts so we don't replay it). Compared
+// using strict > so we never replay the anchored call itself.
+let _catchupAnchorTs = null;
+// _seenCallKeys: in catch-up mode, set of "tool:id" we've already played
+// from the anchor forward (defensive against timestamp ties).
+const _seenCallKeys = new Set();
 let _userScrolled = false;   // suppress auto-scroll while user is browsing
 let _filterMode = "scan";    // scan | hold-tg | hold-town
 let _filterAnchor = null;    // label being held (TG name or town prefix)
@@ -386,8 +406,9 @@ function _setFilterMode(mode) {
   if (mode === "scan") _filterAnchor = null;
   else if (mode === "hold-tg") _filterAnchor = _currentLabel;
   else if (mode === "hold-town") _filterAnchor = _townOf(_currentLabel);
-  // update chip visuals
-  document.querySelectorAll(".filter-chip").forEach(c => {
+  // update chip visuals (scope to filter chips only — playback chips also
+  // use .filter-chip styling but have data-pmode instead of data-mode)
+  document.querySelectorAll(".filter-chip[data-mode]").forEach(c => {
     c.classList.toggle("active", c.dataset.mode === mode);
   });
   const hint = document.getElementById("filter-hint");
@@ -407,6 +428,81 @@ function _itemIndexByCurrent() {
   return _items.findIndex(it => it.id === _currentId && it.tool === _currentToolId);
 }
 
+// ── Playback-mode plumbing ──
+// Queue depth = clip-bearing, filter-passing items strictly newer than the
+// current playhead (in catch-up mode: strictly newer than the catch-up
+// anchor). Used both for the badge and for "what should I play next?".
+function _currentPlayheadTs() {
+  if (_playbackMode === "catchup" && _catchupAnchorTs != null) {
+    return _catchupAnchorTs;
+  }
+  const i = _itemIndexByCurrent();
+  if (i >= 0) return _items[i].ts;
+  // No current call: in latest/smart, "behind" means everything new is
+  // queued; treat playhead as -Infinity so all items count as queued.
+  return -Infinity;
+}
+function _queuedItems() {
+  const playheadTs = _currentPlayheadTs();
+  const playheadKey = (_currentId != null) ? (_currentToolId + ":" + _currentId) : null;
+  return _items.filter(it => {
+    if (!it.has_clip) return false;
+    if (!_passesFilter(it)) return false;
+    if (it.ts <= playheadTs) return false;
+    if (playheadKey && _itemKey(it) === playheadKey) return false;
+    return true;
+  });
+}
+function _oldestQueued() {
+  const q = _queuedItems();
+  // _items is newest-first; oldest queued = last element of queue slice
+  return q.length ? q[q.length - 1] : null;
+}
+function _newestQueued() {
+  const q = _queuedItems();
+  return q.length ? q[0] : null;
+}
+function _updateModeBadges() {
+  // chip active state
+  document.querySelectorAll("#playback-mode-bar .filter-chip").forEach(c => {
+    c.classList.toggle("active", c.dataset.pmode === _playbackMode);
+  });
+  // top-right mode label + queue-depth badge
+  const depth = (_playbackMode === "latest") ? 0 : _queuedItems().length;
+  const modeLabel = _playbackMode === "latest" ? "LATEST · interrupt-on-new"
+                  : _playbackMode === "smart"  ? "SMART · auto-advance"
+                  : "CATCH-UP · strict order";
+  const subBadge = (_playbackMode === "latest") ? "● live"
+                 : (depth === 0 ? "● live" : ("+" + depth + " queued"));
+  const np = document.getElementById("np-mode");
+  if (np) np.textContent = modeLabel + " · " + subBadge;
+  const qd = document.getElementById("np-queue-depth");
+  if (qd) {
+    qd.textContent = subBadge;
+    qd.style.color = (depth > 0 && _playbackMode !== "latest") ? "var(--amber)" : "var(--green-dim)";
+  }
+}
+function _setPlaybackMode(mode) {
+  if (!_PLAYBACK_MODES.includes(mode)) return;
+  _playbackMode = mode;
+  if (mode === "catchup") {
+    // Anchor at current playhead so we don't replay the call already
+    // playing, but we DO play every subsequent call in order.
+    const i = _itemIndexByCurrent();
+    _catchupAnchorTs = (i >= 0) ? _items[i].ts : -Infinity;
+    _seenCallKeys.clear();
+    if (i >= 0) _seenCallKeys.add(_itemKey(_items[i]));
+  } else {
+    _catchupAnchorTs = null;
+    _seenCallKeys.clear();
+  }
+  _updateModeBadges();
+}
+function _cyclePlaybackMode() {
+  const i = _PLAYBACK_MODES.indexOf(_playbackMode);
+  _setPlaybackMode(_PLAYBACK_MODES[(i + 1) % _PLAYBACK_MODES.length]);
+}
+
 function loadCall(it, autoplay = true) {
   if (!it || !it.has_clip) return;
   const player = document.getElementById("player");
@@ -423,6 +519,15 @@ function loadCall(it, autoplay = true) {
   _currentId = it.id;
   _currentToolId = it.tool;
   _currentLabel = it.label;
+  // catch-up: remember we've played this one so it won't re-queue
+  if (_playbackMode === "catchup") {
+    _seenCallKeys.add(_itemKey(it));
+    // Advance the anchor monotonically — we never want to go backwards in
+    // catch-up mode (a manual J would otherwise stash the anchor too early).
+    if (_catchupAnchorTs == null || it.ts > _catchupAnchorTs) {
+      _catchupAnchorTs = it.ts;
+    }
+  }
   // enable hold chips now that we have something to anchor to
   document.getElementById("chip-hold-tg").disabled = false;
   document.getElementById("chip-hold-town").disabled = false;
@@ -438,6 +543,7 @@ function loadCall(it, autoplay = true) {
   txEl.style.color = it.transcript ? "var(--green)" : "var(--green-deep)";
   document.getElementById("player-panel").classList.remove("disabled");
   _updateRowHighlights();
+  _updateModeBadges();
   // Only actually call .play() if the user has interacted with the page at
   // least once. Browsers block autoplay before any gesture, and swallowing
   // the rejected Promise silently gives the "nothing happens" experience.
@@ -505,8 +611,7 @@ document.addEventListener("keydown", e => {
   else if (e.key === "l" || e.key === "L") { if (_items.length && _items[0].has_clip) loadCall(_items[0]); }
   else if (e.key === "m" || e.key === "M") { p.muted = !p.muted; }
   else if (e.key === "s" || e.key === "S") {
-    _smartMode = !_smartMode;
-    document.getElementById("np-mode").textContent = _smartMode ? "SMART · auto-advance" : "MANUAL";
+    _cyclePlaybackMode();
   }
 });
 
@@ -518,10 +623,19 @@ window.addEventListener("DOMContentLoaded", () => {
   p.addEventListener("pause", () => _playerStateLed("paused"));
   p.addEventListener("ended", () => {
     _playerStateLed("idle");
-    if (_smartMode) {
-      // try to advance to next-newer call (if one has arrived)
-      const n = _nextItemAfterCurrent();
-      if (n) setTimeout(() => loadCall(n), 250);
+    // Latest mode: don't auto-advance from here — new calls interrupt via
+    // renderRecent(), and once caught up we sit idle on the last call.
+    if (_playbackMode === "latest") {
+      _updateModeBadges();
+      return;
+    }
+    // Smart / Catch-up: advance to the OLDEST queued call (filter-passing,
+    // strictly newer than playhead/anchor). If none queued, idle.
+    const n = _oldestQueued();
+    if (n) {
+      setTimeout(() => loadCall(n), 250);
+    } else {
+      _updateModeBadges(); // shows "● live" when caught up
     }
   });
   p.addEventListener("error", () => {
@@ -533,13 +647,21 @@ window.addEventListener("DOMContentLoaded", () => {
     log.addEventListener("scroll", () => { _userScrolled = log.scrollTop > 20; });
   }
   // Filter chip handlers
-  document.querySelectorAll(".filter-chip").forEach(chip => {
+  document.querySelectorAll(".filter-chip[data-mode]").forEach(chip => {
     chip.addEventListener("click", () => {
       if (chip.disabled) return;
       _markUserGestured();
       _setFilterMode(chip.dataset.mode);
     });
   });
+  // Playback-mode chip handlers (Latest / Smart / Catch-up)
+  document.querySelectorAll("#playback-mode-bar .filter-chip[data-pmode]").forEach(chip => {
+    chip.addEventListener("click", () => {
+      _markUserGestured();
+      _setPlaybackMode(chip.dataset.pmode);
+    });
+  });
+  _updateModeBadges();
   // Tap-to-listen overlay click → counts as gesture, then auto-plays latest
   const ov = document.getElementById("tune-overlay");
   if (ov) {
@@ -608,17 +730,46 @@ async function renderRecent(){
       });
     });
     _updateRowHighlights();
-    // Smart-mode autoplay: if a NEW newer call arrived AND it passes the filter
-    // AND player is idle/ended/never-started, start it.
-    if (_smartMode && top[0] && (!prevTop || prevTop.id !== top[0].id || prevTop.tool !== top[0].tool)) {
-      const p = document.getElementById("player");
-      const idle = (!_currentId) || p.ended || p.paused && p.currentTime === 0;
-      // pick the newest filter-passing call (not necessarily top[0] if HOLD is active)
-      const target = top.find(it => it.has_clip && _passesFilter(it));
-      if (idle && target) {
-        loadCall(target);
+    // ── Per-mode arrival / advance logic ─────────────────────────────
+    // Whether the head of the list changed since last refresh tells us if
+    // genuinely-new calls arrived (else this is just a re-poll with no news).
+    const headChanged = top[0] && (!prevTop || prevTop.id !== top[0].id || prevTop.tool !== top[0].tool);
+    const p = document.getElementById("player");
+    const idle = (!_currentId) || p.ended || (p.paused && p.currentTime === 0);
+
+    if (_playbackMode === "latest") {
+      // LATEST: newest filter-passing call ALWAYS wins. Interrupt if it's
+      // different from what's loaded. Don't fight the user if they're
+      // mid-listen to the same call (the new top would be the same).
+      if (headChanged) {
+        const target = top.find(it => it.has_clip && _passesFilter(it));
+        if (target && _itemKey(target) !== (_currentToolId + ":" + _currentId)) {
+          loadCall(target);
+        }
+      }
+    } else if (_playbackMode === "smart") {
+      // SMART: if idle, jump to the OLDEST queued call (or newest if none
+      // queued — i.e. we genuinely caught up and a fresh one landed). If
+      // currently playing, leave it alone — queue silently builds up; the
+      // "ended" handler will advance to oldest queued.
+      if (idle && headChanged) {
+        // Prefer oldest queued so we catch up sequentially; fall back to
+        // newest filter-passing if nothing technically "queued" (first call).
+        const target = _oldestQueued() || top.find(it => it.has_clip && _passesFilter(it));
+        if (target) loadCall(target);
+      }
+    } else if (_playbackMode === "catchup") {
+      // CATCH-UP: if idle, advance to the OLDEST unplayed call after the
+      // anchor. Like smart, but the "queue" is anchored from when catch-up
+      // was activated, not from the current playhead.
+      if (idle && headChanged) {
+        const target = _oldestQueued();
+        if (target) loadCall(target);
       }
     }
+    // Always refresh the queue-depth badge — every poll, items move
+    // through it as they're played or as new ones land.
+    _updateModeBadges();
     if (!_userScrolled) log.scrollTop = 0;
   } catch(e){
     document.getElementById("recent-log").innerHTML = '<div class="ac-empty">feed error: '+e+'</div>';
