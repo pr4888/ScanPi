@@ -361,7 +361,25 @@ class OP25Tool(Tool):
             ).fetchone()
             if not row or not row["clip_path"] or not os.path.exists(row["clip_path"]):
                 raise HTTPException(404, "clip not found")
-            return _serve_file_with_range(row["clip_path"], "audio/wav", request)
+            # Browsers can't play 8kHz WAV (P25's native rate) cleanly — most
+            # only handle >=16kHz, and 8kHz comes through tinny / distorted.
+            # Transcode to 48kHz mono with a voice bandpass + small volume
+            # boost on first request; cache as .48k.wav alongside.
+            src = Path(row["clip_path"])
+            upsampled = src.with_suffix(".48k.wav")
+            if not upsampled.exists():
+                try:
+                    import subprocess
+                    subprocess.run([
+                        "ffmpeg", "-y", "-i", str(src),
+                        "-ar", "48000", "-ac", "1",
+                        "-af", "volume=3,highpass=f=200,lowpass=f=3400",
+                        str(upsampled),
+                    ], capture_output=True, timeout=10)
+                except Exception:
+                    pass  # fall through to original if ffmpeg missing
+            served = upsampled if upsampled.exists() else src
+            return _serve_file_with_range(str(served), "audio/wav", request)
 
         @r.get("/call/{call_id}")
         def call_detail(call_id: int):
