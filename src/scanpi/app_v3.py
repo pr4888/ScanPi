@@ -20,6 +20,8 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from .coordinator import SdrCoordinator
+from .federation import bridge as federation_bridge
+from .federation import discovery as federation_discovery
 from .tools import Tool, ToolRegistry
 
 log = logging.getLogger(__name__)
@@ -652,6 +654,82 @@ def create_app(registry: ToolRegistry, coordinator: SdrCoordinator) -> FastAPI:
     @app.get("/api/health")
     def health():
         return {"status": "ok", "tools": [t.id for t in registry.all()], "active_sdr": coordinator.active}
+
+    # ---------------------------------------------------------------- federation
+    #
+    # mDNS peer discovery + mosquitto bridge auto-config. Per docs/federation.md,
+    # every failure here is logged and swallowed so the rest of scanpi-v3 keeps
+    # running standalone if the LAN / zeroconf / /etc/mosquitto isn't available.
+
+    @app.get("/api/peers")
+    def list_peers():
+        """All currently-discovered scanpi peers on the LAN/Tailscale.
+
+        Returns an empty list when discovery never started or no peers are
+        visible — never 5xx."""
+        try:
+            peers = [p.to_dict() for p in federation_discovery.list_peers()]
+        except Exception:   # noqa: BLE001 — must not 500 even if discovery exploded
+            log.exception("/api/peers failed; returning empty list")
+            peers = []
+        return {
+            "peers": peers,
+            "count": len(peers),
+            "discovery_running": federation_discovery.is_running(),
+            "bridge_enabled": federation_bridge.enabled(),
+        }
+
+    _bridge_task: dict = {"task": None}
+
+    @app.on_event("startup")
+    async def _federation_startup():
+        import asyncio as _asyncio
+        import socket as _socket
+
+        # Discover the host's tool ids so peers know what we offer.
+        tool_ids = [t.id for t in registry.all()]
+        host = _socket.gethostname().split(".", 1)[0]
+        try:
+            from . import __version__ as _ver
+        except Exception:
+            _ver = ""
+        meta = federation_discovery.AppMeta(
+            host=host,
+            port=8080,
+            tools=tool_ids,
+            role="pi",
+            version=_ver,
+            dashboard_url=f"http://{host}.local:8080/",
+        )
+        try:
+            federation_discovery.start(_asyncio.get_event_loop(), meta)
+        except Exception:   # noqa: BLE001
+            log.exception("federation discovery failed to start; continuing without it")
+        # Start the bridge sync background task — polls list_peers() every
+        # 10s and reconciles /etc/mosquitto/conf.d/peer-<host>.conf entries.
+        try:
+            loop = _asyncio.get_event_loop()
+            _bridge_task["task"] = loop.create_task(
+                federation_bridge.run_sync_loop(
+                    federation_discovery.list_peers,
+                    interval_s=10.0,
+                )
+            )
+        except Exception:   # noqa: BLE001
+            log.exception("federation bridge sync failed to start; continuing without it")
+
+    @app.on_event("shutdown")
+    async def _federation_shutdown():
+        t = _bridge_task.get("task")
+        if t is not None:
+            try:
+                t.cancel()
+            except Exception:   # noqa: BLE001
+                pass
+        try:
+            federation_discovery.stop()
+        except Exception:   # noqa: BLE001
+            log.exception("federation discovery stop failed")
 
     return app
 

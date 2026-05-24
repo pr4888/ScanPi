@@ -18,6 +18,9 @@ dependencies = [
     "pyyaml>=6.0",
     "requests>=2.32",
     "tomli>=2.0; python_version < '3.11'",
+    # Federation: pure-Python mDNS for peer discovery (`_scanpi._tcp.local.`).
+    # See docs/federation.md and src/scanpi/federation/discovery.py.
+    "zeroconf>=0.130",
 ]
 
 [project.optional-dependencies]
