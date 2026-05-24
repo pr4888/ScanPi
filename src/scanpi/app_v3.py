@@ -61,19 +61,319 @@ loadNav();
 
 
 DASHBOARD_BODY = """
-<section>
-  <h2>Tools</h2>
-  <div class="grid" id="tools-grid">Loading…</div>
-</section>
+<style>
+  /* ── 90s scanner main page ─────────────────────────────── */
+  #scanner-wrap { display:grid; grid-template-columns: minmax(420px, 1fr) minmax(320px, 380px); gap:14px; align-items:start; }
+  @media (max-width: 900px) { #scanner-wrap { grid-template-columns: 1fr; } }
 
-<section>
-  <h2>Live activity — all tools
-    <span id="feed-count" style="margin-left:12px;color:var(--amber);font-size:11px"></span>
-  </h2>
-  <div class="panel" id="live-feed" style="max-height:400px;overflow-y:auto">
-    <div style="color:var(--green-dim);font-size:11px">Loading…</div>
+  .scanner-panel { border:1px solid var(--border); background:var(--bg-panel); padding:14px; position:relative; }
+  .scanner-panel > h3 { color:var(--amber); font-size:11px; text-transform:uppercase; letter-spacing:2px; margin:0 0 10px; border-bottom:1px dashed var(--border); padding-bottom:6px; }
+
+  /* big LED-style display */
+  .led-display { background:#000; padding:14px 18px; margin:8px 0 12px; font-family: "Share Tech Mono","Consolas",monospace; }
+  .led-freq { font-size:38px; color:var(--green-glow); text-shadow:0 0 8px var(--green-glow); letter-spacing:2px; font-variant-numeric:tabular-nums; line-height:1.1; }
+  .led-freq.idle { color:var(--green-dim); text-shadow:none; }
+  .led-sub { font-size:13px; color:var(--amber); text-transform:uppercase; letter-spacing:2px; margin-top:6px; min-height:18px; }
+  .led-tg { font-size:18px; color:var(--green); margin-top:6px; }
+  .led-tg.silent { color:var(--green-deep); }
+
+  /* status LEDs row */
+  .status-leds { display:flex; gap:14px; margin:4px 0 10px; font-size:10px; letter-spacing:1px; text-transform:uppercase; }
+  .led { display:inline-flex; align-items:center; gap:5px; color:var(--green-dim); }
+  .led .dot { width:8px; height:8px; border-radius:50%; background:#222; box-shadow:inset 0 0 2px #000; }
+  .led.on { color:var(--green); }
+  .led.on .dot { background:var(--green-glow); box-shadow:0 0 6px var(--green-glow); }
+  .led.warn { color:var(--amber); }
+  .led.warn .dot { background:var(--amber); box-shadow:0 0 6px var(--amber); }
+  .led.bad { color:#ff6b6b; }
+  .led.bad .dot { background:#ff6b6b; box-shadow:0 0 6px #ff6b6b; }
+
+  /* recent calls log */
+  #recent-log { max-height:420px; overflow-y:auto; }
+  .call-row { display:grid; grid-template-columns: 70px 1fr 70px 170px; gap:8px; padding:6px 0; border-bottom:1px dashed var(--border); font-size:12px; align-items:center; }
+  .call-row .ts { color:var(--amber); font-variant-numeric:tabular-nums; font-family: "Consolas",monospace; }
+  .call-row .label { color:var(--green); }
+  .call-row .label .src { color:var(--green-dim); font-size:10px; text-transform:uppercase; letter-spacing:1px; margin-right:6px; }
+  .call-row .dur { color:var(--green-dim); font-variant-numeric:tabular-nums; font-size:11px; text-align:right; }
+  .call-row audio { height:24px; width:170px; }
+  .call-tx { color:var(--green); margin-top:2px; font-size:11px; padding-left:78px; font-style:italic; }
+  .call-tx.empty { color:var(--green-deep); }
+
+  /* aircraft panel */
+  #aircraft-list { font-family: "Consolas",monospace; font-size:12px; }
+  .ac-row { display:grid; grid-template-columns: 90px 60px 60px 60px; gap:8px; padding:4px 0; border-bottom:1px dashed var(--border); color:var(--green); font-variant-numeric:tabular-nums; }
+  .ac-row .cs { color:var(--green-glow); }
+  .ac-empty { color:var(--green-deep); padding:8px 0; font-style:italic; }
+
+  /* hamburger drawer */
+  #ham-btn { position:fixed; top:10px; left:10px; z-index:10; background:var(--bg-panel); border:1px solid var(--border); color:var(--green); font-size:18px; padding:6px 10px; cursor:pointer; line-height:1; }
+  #ham-btn:hover { color:var(--green-glow); border-color:var(--green-dim); }
+  #tools-drawer { position:fixed; top:0; left:-360px; width:340px; height:100vh; background:var(--bg-panel); border-right:1px solid var(--border); z-index:9; overflow-y:auto; padding:50px 12px 12px; transition:left 0.25s ease; }
+  #tools-drawer.open { left:0; box-shadow:4px 0 20px rgba(0,0,0,0.6); }
+  #tools-drawer h3 { color:var(--amber); font-size:11px; text-transform:uppercase; letter-spacing:2px; margin:0 0 10px; }
+  #tools-drawer .card { margin-bottom:10px; padding:10px; border:1px solid var(--border); background:var(--bg); }
+  #tools-drawer .card h4 { font-size:13px; color:var(--green); margin:0 0 4px; }
+  #tools-drawer .card .desc { font-size:10px; color:var(--green-dim); margin-bottom:6px; }
+  #tools-drawer .card .meta { font-size:10px; color:var(--green-dim); }
+  #tools-drawer .card .tag { display:inline-block; font-size:9px; padding:1px 5px; margin-left:4px; border:1px solid var(--border); }
+  #tools-drawer .card .tag.running { color:var(--green); border-color:var(--green-dim); }
+  #tools-drawer .card .tag.stopped { color:var(--green-deep); }
+  #tools-drawer .card .tag.warn { color:var(--amber); border-color:var(--amber); }
+  #tools-drawer .card .tag.active { color:var(--green-glow); border-color:var(--green-glow); }
+  #tools-drawer .card a.inline { color:var(--green); font-size:11px; text-decoration:none; }
+  #tools-drawer .card a.inline:hover { color:var(--green-glow); }
+  #tools-drawer .card button { font-size:10px; padding:3px 8px; background:transparent; border:1px solid var(--border); color:var(--green); cursor:pointer; margin-top:6px; }
+</style>
+
+<button id="ham-btn" onclick="toggleDrawer()" title="Tools">☰</button>
+<aside id="tools-drawer">
+  <h3>Tools / receivers</h3>
+  <div id="tools-grid">Loading…</div>
+</aside>
+
+<section id="scanner-wrap">
+  <!-- Left column: live readout + recent calls -->
+  <div>
+    <div class="scanner-panel">
+      <h3>Now Receiving</h3>
+      <div class="led-display">
+        <div class="led-freq idle" id="led-freq">———.————</div>
+        <div class="led-sub" id="led-sub">— STANDBY —</div>
+        <div class="led-tg silent" id="led-tg">(no traffic)</div>
+      </div>
+      <div class="status-leds" id="status-leds">
+        <span class="led" id="led-pwr"><span class="dot"></span>PWR</span>
+        <span class="led" id="led-rx"><span class="dot"></span>RX</span>
+        <span class="led" id="led-scan"><span class="dot"></span>SCAN</span>
+        <span class="led" id="led-sql"><span class="dot"></span>SQL</span>
+        <span class="led" id="led-net"><span class="dot"></span>NET</span>
+      </div>
+      <div style="font-size:11px;color:var(--green-dim);text-align:right" id="scanner-stats">— / — calls today · — TGs</div>
+    </div>
+
+    <div class="scanner-panel" style="margin-top:14px">
+      <h3>Recent calls <span id="feed-count" style="float:right;color:var(--amber);font-weight:normal;letter-spacing:1px"></span></h3>
+      <div id="recent-log"><div class="ac-empty">Loading…</div></div>
+    </div>
+  </div>
+
+  <!-- Right column: skies + simple system info -->
+  <div>
+    <div class="scanner-panel">
+      <h3>Skies <span style="float:right;color:var(--green-dim);font-weight:normal" id="ac-count">— aircraft</span></h3>
+      <div id="aircraft-list"><div class="ac-empty">Loading…</div></div>
+    </div>
+
+    <div class="scanner-panel" style="margin-top:14px">
+      <h3>System</h3>
+      <div style="font-size:11px;color:var(--green-dim);line-height:1.7" id="sys-info">Loading…</div>
+    </div>
   </div>
 </section>
+
+<script>
+const fmtAgo = ts => {
+  if(!ts) return "never";
+  const a = Date.now()/1000 - ts;
+  if(a < 60) return Math.floor(a)+"s ago";
+  if(a < 3600) return Math.floor(a/60)+"m ago";
+  return Math.floor(a/3600)+"h ago";
+};
+const fmtFreq = mhz => {
+  if(mhz == null || mhz === "?" || mhz === "") return "———.————";
+  const n = parseFloat(mhz);
+  return isNaN(n) ? "———.————" : n.toFixed(5);
+};
+
+// ── Drawer toggle ──
+function toggleDrawer(){ document.getElementById("tools-drawer").classList.toggle("open"); }
+document.addEventListener("click", e => {
+  const drawer = document.getElementById("tools-drawer");
+  const btn = document.getElementById("ham-btn");
+  if(drawer.classList.contains("open") && !drawer.contains(e.target) && e.target !== btn){
+    drawer.classList.remove("open");
+  }
+});
+
+// ── Tools drawer (the old tools grid, now in the sidebar) ──
+async function renderTools(){
+  const [sdr, tools] = await Promise.all([
+    fetch("/api/coordinator/status").then(r=>r.json()),
+    fetch("/api/tools").then(r=>r.json()),
+  ]);
+  const grid = document.getElementById("tools-grid");
+  grid.innerHTML = "";
+  for(const t of tools.tools){
+    const card = document.createElement("div");
+    card.className = "card";
+    const isActive = sdr.active === t.id;
+    const running = t.status && t.status.running;
+    const healthy = t.status && t.status.healthy !== false;
+    const tagClass = !healthy ? "warn" : (running ? "running" : "stopped");
+    const tagText = !healthy ? "warn" : (running ? "on" : "off");
+    const activeTag = isActive ? '<span class="tag active">SDR</span>' : '';
+    let controls = '';
+    if(t.needs_sdr){
+      if(isActive){
+        controls = '<button onclick="deactivate()">Release SDR</button>';
+      } else {
+        controls = '<button onclick="activate(\\''+t.id+'\\')">Activate</button>';
+      }
+    }
+    const statusMsg = t.status && t.status.message ? t.status.message : '';
+    card.innerHTML =
+      '<h4>'+t.name+' <span class="tag '+tagClass+'">'+tagText+'</span>'+activeTag+'</h4>'+
+      '<div class="desc">'+t.description+'</div>'+
+      '<div class="meta">'+statusMsg+'</div>'+
+      '<div style="margin-top:6px"><a class="inline" href="/tools/'+t.id+'/">Open →</a> '+controls+'</div>';
+    grid.appendChild(card);
+  }
+}
+async function activate(id){
+  await fetch("/api/coordinator/activate", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({tool_id:id})});
+  renderTools(); renderScanner();
+}
+async function deactivate(){
+  await fetch("/api/coordinator/deactivate", {method:"POST"});
+  renderTools(); renderScanner();
+}
+
+// ── Scanner readout (Now Receiving panel + status LEDs) ──
+async function renderScanner(){
+  try {
+    const [tools, op25Live, health] = await Promise.all([
+      fetch("/api/tools").then(r=>r.json()),
+      fetch("/tools/op25/api/live").then(r=>r.ok?r.json():null).catch(()=>null),
+      fetch("/api/health").then(r=>r.json()).catch(()=>null),
+    ]);
+    const op25 = tools.tools.find(t => t.id==="op25");
+    const sum = (op25 && op25.summary) || {};
+    const st = (op25 && op25.status) || {};
+    const cc = op25Live ? op25Live.cc_freq_mhz : null;
+    const active = op25Live && op25Live.active_calls && op25Live.active_calls.length > 0;
+    document.getElementById("led-freq").textContent = fmtFreq(cc);
+    document.getElementById("led-freq").classList.toggle("idle", !cc);
+    document.getElementById("led-sub").textContent = cc
+      ? (active ? "● ACTIVE CALL" : "TRUNK SCAN · CSWN")
+      : "— STANDBY —";
+    const tgEl = document.getElementById("led-tg");
+    if(active && op25Live.active_calls[0]){
+      const c = op25Live.active_calls[0];
+      tgEl.textContent = "▶ " + (c.tg_name || ("TG "+c.tgid));
+      tgEl.classList.remove("silent");
+    } else if(sum.preview_tg && sum.preview_ts && (Date.now()/1000 - sum.preview_ts) < 120){
+      tgEl.textContent = "last: " + sum.preview_tg;
+      tgEl.classList.remove("silent");
+    } else {
+      tgEl.textContent = "(no traffic)";
+      tgEl.classList.add("silent");
+    }
+    // status LEDs
+    const setLed = (id, on, warn) => {
+      const el = document.getElementById(id);
+      el.classList.remove("on","warn","bad");
+      if(warn === "bad") el.classList.add("bad");
+      else if(warn) el.classList.add("warn");
+      else if(on) el.classList.add("on");
+    };
+    const running = st.running;
+    const healthy = st.healthy !== false;
+    setLed("led-pwr", true);
+    setLed("led-rx", running, !healthy ? "warn" : false);
+    setLed("led-scan", running);
+    setLed("led-sql", active);
+    setLed("led-net", true);
+    document.getElementById("scanner-stats").textContent =
+      (sum.total_calls_24h || 0)+" calls · "+(sum.active_tgs_24h || 0)+" TGs · last: "+fmtAgo(sum.last_activity_ts);
+    // system info panel
+    const sdr = await fetch("/api/coordinator/status").then(r=>r.json()).catch(()=>({active:null}));
+    document.getElementById("sys-info").innerHTML =
+      '<div>active SDR: <span style="color:var(--green)">'+(sdr.active || "(none)")+'</span></div>'+
+      '<div>tools loaded: '+(health ? health.tools.length : "?")+'</div>'+
+      '<div>uptime: <span id="up">…</span></div>'+
+      '<div style="margin-top:8px"><a href="/settings" style="color:var(--amber-dim);font-size:10px">settings →</a></div>';
+  } catch(e) {
+    document.getElementById("led-sub").textContent = "ERR: "+e;
+  }
+}
+
+// ── Recent calls (combined across tools, with audio) ──
+async function renderRecent(){
+  try {
+    const toolsResp = await fetch("/api/tools").then(r=>r.json());
+    const items = [];
+    for(const t of toolsResp.tools){
+      try{
+        const rec = await fetch(`/tools/${t.id}/api/recent?limit=20`).then(r=>r.json());
+        const list = rec.events || rec.calls || [];
+        for(const e of list) items.push({
+          ts:e.start_ts, tool:t.id, toolName:t.name,
+          label:e.tg_name || ("Ch "+e.channel) || "(unlabeled)",
+          duration:e.duration_s, transcript:e.transcript,
+          id:e.id, has_clip:!!e.clip_path,
+        });
+      } catch(_) {}
+    }
+    items.sort((a,b) => b.ts - a.ts);
+    const top = items.slice(0, 30);
+    document.getElementById("feed-count").textContent = items.length+" events";
+    const log = document.getElementById("recent-log");
+    if(!top.length){
+      log.innerHTML = '<div class="ac-empty">(quiet)</div>';
+      return;
+    }
+    log.innerHTML = top.map(it => {
+      const dur = it.duration != null ? (it.duration < 60 ? it.duration.toFixed(1)+"s" : (it.duration/60).toFixed(1)+"m") : "—";
+      const ts = new Date(it.ts*1000).toLocaleTimeString([], {hour12:false});
+      const audio = it.has_clip
+        ? `<audio controls preload="none" src="/tools/${it.tool}/api/clip/${it.id}"></audio>`
+        : '<span style="color:var(--green-deep);font-size:10px">no audio</span>';
+      const tx = it.transcript
+        ? `<div class="call-tx">"${it.transcript.replace(/</g,'&lt;')}"</div>`
+        : `<div class="call-tx empty">(no transcript)</div>`;
+      return `<div class="call-row">
+        <span class="ts">${ts}</span>
+        <span class="label"><span class="src">${it.tool}</span>${it.label}</span>
+        <span class="dur">${dur}</span>
+        <span>${audio}</span>
+      </div>${tx}`;
+    }).join("");
+  } catch(e){
+    document.getElementById("recent-log").innerHTML = '<div class="ac-empty">feed error: '+e+'</div>';
+  }
+}
+
+// ── ADS-B / Skies panel ──
+async function renderSkies(){
+  try {
+    const a = await fetch("/api/aircraft").then(r=>r.json());
+    const list = (a.aircraft || []).filter(x => x.lat != null || x.flight || x.alt_baro);
+    const count = list.length;
+    document.getElementById("ac-count").textContent = count+" aircraft";
+    const wrap = document.getElementById("aircraft-list");
+    if(!count){
+      wrap.innerHTML = '<div class="ac-empty">(no aircraft heard right now)</div>';
+      return;
+    }
+    list.sort((x,y) => (x.seen||999) - (y.seen||999));
+    wrap.innerHTML = list.slice(0, 12).map(x => {
+      const cs = (x.flight||"").trim() || x.hex || "—";
+      const alt = x.alt_baro != null ? (x.alt_baro+"ft") : (x.alt_geom != null ? x.alt_geom+"ft" : "—");
+      const trk = x.track != null ? Math.round(x.track)+"°" : "—";
+      const gs = x.gs != null ? Math.round(x.gs)+"kt" : "—";
+      return `<div class="ac-row"><span class="cs">${cs}</span><span>${alt}</span><span>${trk}</span><span>${gs}</span></div>`;
+    }).join("");
+  } catch(e){
+    document.getElementById("aircraft-list").innerHTML = '<div class="ac-empty">ADS-B unavailable</div>';
+  }
+}
+
+renderTools(); renderScanner(); renderRecent(); renderSkies();
+setInterval(renderScanner, 2000);
+setInterval(renderRecent, 4000);
+setInterval(renderSkies, 3000);
+setInterval(renderTools, 8000);
+</script>
 <script>
 const fmtAgo = ts => {
   if(!ts) return "never";
@@ -271,6 +571,21 @@ def create_app(registry: ToolRegistry, coordinator: SdrCoordinator) -> FastAPI:
     @app.get("/", response_class=HTMLResponse)
     def dashboard():
         return _render_shell("Dashboard", DASHBOARD_BODY)
+
+    @app.get("/api/aircraft")
+    def aircraft():
+        """Proxy /run/readsb/aircraft.json so the dashboard can show ADS-B
+        without cross-port CORS. Returns the file as-is if present, or an
+        empty aircraft list if pingusb-bridge / readsb isn't running on
+        this host."""
+        from fastapi.responses import JSONResponse
+        for p in (Path("/run/readsb/aircraft.json"), Path("/run/dump1090-fa/aircraft.json")):
+            try:
+                if p.exists():
+                    return JSONResponse(content=__import__("json").loads(p.read_text()))
+            except Exception:
+                pass
+        return {"now": __import__("time").time(), "messages": 0, "aircraft": []}
 
     @app.get("/settings", response_class=HTMLResponse)
     def settings():
