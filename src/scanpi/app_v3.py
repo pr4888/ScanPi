@@ -105,21 +105,70 @@ DASHBOARD_BODY = """
   #player-panel.disabled #np-tg { color:var(--green-deep); }
   audio#player::-webkit-media-controls-panel { background-color: var(--bg-panel); }
 
+  /* conversation grouping — research item #6: collapse back-to-back same-TG calls */
+  .conv-badge { display:inline-block; margin-right:6px; padding:1px 6px; font-size:10px; letter-spacing:1px; color:var(--amber); border:1px solid var(--amber-dim); cursor:pointer; background:transparent; }
+  .conv-badge:hover { color:var(--amber); border-color:var(--amber); background:rgba(255,179,71,0.06); }
+  .conv-badge.expanded { color:var(--green-glow); border-color:var(--green-dim); }
+  .conv-children { padding:0 0 6px 12px; background:rgba(0,0,0,0.18); border-bottom:1px dashed var(--border); }
+  .conv-child { display:grid; grid-template-columns: 28px 70px 1fr 60px; gap:8px; padding:4px 6px 4px 12px; font-size:11px; align-items:center; cursor:pointer; border-left:6px solid transparent; }
+  .conv-child:hover { background:rgba(111,255,157,0.06); }
+  .conv-child.playing { background:rgba(0,255,102,0.10); }
+  .conv-child .play-icon { color:var(--green-dim); font-size:12px; text-align:center; }
+  .conv-child.playing .play-icon { color:var(--green-glow); }
+  .conv-child .ts { color:var(--amber); font-variant-numeric:tabular-nums; font-family: "Consolas",monospace; }
+  .conv-child .label { color:var(--green-dim); font-style:italic; }
+  .conv-child .dur { color:var(--green-dim); font-variant-numeric:tabular-nums; font-size:10px; text-align:right; }
+
   /* recent calls log — rows are clickable, no inline audio */
   #recent-log { max-height:440px; overflow-y:auto; }
-  .call-row { display:grid; grid-template-columns: 28px 70px 1fr 60px; gap:8px; padding:8px 6px; border-bottom:1px dashed var(--border); font-size:12px; align-items:center; cursor:pointer; transition:background 0.1s; }
+  .call-row { display:grid; grid-template-columns: 28px 70px 1fr 60px; gap:8px; padding:8px 6px 8px 12px; border-bottom:1px dashed var(--border); font-size:12px; align-items:center; cursor:pointer; transition:background 0.1s; border-left:6px solid transparent; }
   .call-row:hover { background:rgba(111,255,157,0.06); }
-  .call-row.playing { background:rgba(0,255,102,0.10); border-left:3px solid var(--green-glow); padding-left:3px; }
+  .call-row.playing { background:rgba(0,255,102,0.10); }
   .call-row .play-icon { color:var(--green-dim); font-size:13px; text-align:center; }
   .call-row.playing .play-icon { color:var(--green-glow); }
   .call-row .ts { color:var(--amber); font-variant-numeric:tabular-nums; font-family: "Consolas",monospace; }
   .call-row .label { color:var(--green); }
   .call-row .label .src { color:var(--green-dim); font-size:10px; text-transform:uppercase; letter-spacing:1px; margin-right:6px; }
   .call-row .dur { color:var(--green-dim); font-variant-numeric:tabular-nums; font-size:11px; text-align:right; }
-  .call-tx { color:var(--green); margin-top:2px; font-size:11px; padding-left:106px; font-style:italic; }
+  .call-tx { color:var(--green); margin-top:2px; font-size:11px; padding-left:112px; font-style:italic; }
   .call-tx.empty { color:var(--green-deep); }
   /* mute the row's tx preview on small screens */
   @media (max-width: 600px) { .call-tx { padding-left:8px; font-size:10px; } }
+
+  /* ── category color codes — like a real hardware scanner ───────── */
+  /* border-left + faint tint + tinted play-icon glyph per agency type */
+  .call-row.cat-police  { border-left-color:#ff4a4a; background:rgba(255,74,74,0.05); }
+  .call-row.cat-police .play-icon { color:#ff4a4a; }
+  .call-row.cat-fire    { border-left-color:#ff8c1a; background:rgba(255,140,26,0.05); }
+  .call-row.cat-fire .play-icon { color:#ff8c1a; }
+  .call-row.cat-ems     { border-left-color:#1db954; background:rgba(29,185,84,0.05); }
+  .call-row.cat-ems .play-icon { color:#1db954; }
+  .call-row.cat-utility { border-left-color:#b44aff; background:rgba(180,74,255,0.05); }
+  .call-row.cat-utility .play-icon { color:#b44aff; }
+  .call-row.cat-interop { border-left-color:#ffaa00; background:rgba(255,170,0,0.05); }
+  .call-row.cat-interop .play-icon { color:#ffaa00; }
+  .call-row.cat-other   { border-left-color:#3a3a3a; }
+  /* keep the "playing" tint on top — but don't lose the category color */
+  .call-row.playing.cat-police  { background:rgba(255,74,74,0.18); }
+  .call-row.playing.cat-fire    { background:rgba(255,140,26,0.18); }
+  .call-row.playing.cat-ems     { background:rgba(29,185,84,0.18); }
+  .call-row.playing.cat-utility { background:rgba(180,74,255,0.18); }
+  .call-row.playing.cat-interop { background:rgba(255,170,0,0.18); }
+  .call-row.playing.cat-other   { background:rgba(0,255,102,0.10); }
+
+  /* category legend — small clickable dots above the call list */
+  #cat-legend { display:flex; gap:10px; flex-wrap:wrap; margin:0 0 8px; font-size:10px; letter-spacing:1px; text-transform:uppercase; align-items:center; }
+  .cat-dot { display:inline-flex; align-items:center; gap:5px; cursor:pointer; color:var(--green-dim); padding:2px 6px; border:1px solid transparent; user-select:none; }
+  .cat-dot:hover { color:var(--green); }
+  .cat-dot .dot { width:9px; height:9px; border-radius:50%; box-shadow:inset 0 0 2px #000; }
+  .cat-dot.cat-police  .dot { background:#ff4a4a; }
+  .cat-dot.cat-fire    .dot { background:#ff8c1a; }
+  .cat-dot.cat-ems     .dot { background:#1db954; }
+  .cat-dot.cat-utility .dot { background:#b44aff; }
+  .cat-dot.cat-interop .dot { background:#ffaa00; }
+  /* active filter pill */
+  .cat-dot.active { color:var(--green-glow); border-color:var(--green-dim); background:rgba(0,255,102,0.06); }
+  #cat-legend .cat-hint { color:var(--green-deep); font-size:10px; margin-left:4px; }
 
   /* aircraft panel */
   #aircraft-list { font-family: "Consolas",monospace; font-size:12px; }
@@ -204,6 +253,14 @@ DASHBOARD_BODY = """
         <button class="filter-chip" data-mode="hold-tg" id="chip-hold-tg" disabled>HOLD TG</button>
         <button class="filter-chip" data-mode="hold-town" id="chip-hold-town" disabled>HOLD TOWN</button>
         <span style="color:var(--green-dim);font-size:10px;align-self:center;margin-left:6px" id="filter-hint">(click a call to enable HOLD)</span>
+      </div>
+      <div id="cat-legend">
+        <span class="cat-dot cat-police"  data-cat="police"><span class="dot"></span>Police</span>
+        <span class="cat-dot cat-fire"    data-cat="fire"><span class="dot"></span>Fire</span>
+        <span class="cat-dot cat-ems"     data-cat="ems"><span class="dot"></span>EMS</span>
+        <span class="cat-dot cat-utility" data-cat="utility"><span class="dot"></span>Utility</span>
+        <span class="cat-dot cat-interop" data-cat="interop"><span class="dot"></span>Interop</span>
+        <span class="cat-hint" id="cat-hint">(click a dot to filter)</span>
       </div>
       <div id="recent-log"><div class="ac-empty">Loading…</div></div>
     </div>
@@ -365,6 +422,9 @@ let _userScrolled = false;   // suppress auto-scroll while user is browsing
 let _filterMode = "scan";    // scan | hold-tg | hold-town
 let _filterAnchor = null;    // label being held (TG name or town prefix)
 let _userHasGestured = false; // set true once user has clicked play / a row — unlocks autoplay
+let _catFilters = new Set(); // optional set of category names to AND with focus filter
+let _expandedConvs = new Set(); // group keys (tool+tg+first_id) currently expanded
+const _CONV_WINDOW_S = 30;   // conversation-grouping window — matches _call_grouping.py default
 
 // Rough "town" inference: first word of the TG name, lowercase.
 // "Groton Town PD" -> "groton", "Norwich Fire" -> "norwich", "CSP Troop D Dispatch" -> "csp".
@@ -374,11 +434,104 @@ function _townOf(label) {
   const m = String(label).trim().match(/^([A-Za-z]+)/);
   return m ? m[1].toLowerCase() : null;
 }
-function _passesFilter(it) {
+
+// Agency-type classifier — see research item #13. Maps a TG name to one of:
+//   "police" | "fire" | "ems" | "utility" | "interop" | "other"
+// Order matters: fire is checked before "engine" can be misread elsewhere, EMS
+// before utility because "ambulance" is unambiguous, interop is the catch-all
+// for TAC / patches before "other".
+function classifyCall(label) {
+  if (!label) return "other";
+  const s = String(label);
+  if (/\bPD\b|police|trooper|sheriff|csp|state pol/i.test(s)) return "police";
+  if (/\bfd\b|fire(?!work)|engine|truck|ladder|battalion/i.test(s)) return "fire";
+  if (/\bems\b|medic|ambulance|amb\b|hospital|cmed/i.test(s)) return "ems";
+  if (/\bdpw\b|utilities|highway|transit|bus|ConnDOT|public works/i.test(s)) return "utility";
+  if (/\biop\b|interop|tac|patch|hotline|coord|comm/i.test(s)) return "interop";
+  return "other";
+}
+
+function _passesFocusFilter(it) {
   if (_filterMode === "scan" || !_filterAnchor) return true;
   if (_filterMode === "hold-tg") return (it.label === _filterAnchor);
   if (_filterMode === "hold-town") return (_townOf(it.label) === _filterAnchor);
   return true;
+}
+function _passesCatFilter(it) {
+  // Empty set ⇒ no category filter active ⇒ everything passes.
+  if (_catFilters.size === 0) return true;
+  return _catFilters.has(classifyCall(it.label));
+}
+function _passesFilter(it) {
+  return _passesFocusFilter(it) && _passesCatFilter(it);
+}
+
+// ── Conversation grouping (research item #6) ─────────────────────────────
+// Mirror of scanpi._call_grouping.group_calls — collapse consecutive calls
+// on the same (tool, tg_name) within _CONV_WINDOW_S into one "conversation".
+// The Python helper at src/scanpi/_call_grouping.py is the contract; if you
+// change one, update the other.
+function groupCalls(items, windowS) {
+  if (!items || items.length === 0) return [];
+  const w = (windowS == null) ? _CONV_WINDOW_S : windowS;
+  const out = [];
+  let cur = [items[0]];
+  for (let i = 1; i < items.length; i++) {
+    const prev = items[i-1];
+    const it = items[i];
+    const sameTool = it.tool === prev.tool;
+    const sameTg = it.label === prev.label;
+    const gap = Math.abs((it.ts || 0) - (prev.ts || 0));
+    if (sameTool && sameTg && gap <= w) {
+      cur.push(it);
+    } else {
+      out.push(_finalizeGroup(cur));
+      cur = [it];
+    }
+  }
+  out.push(_finalizeGroup(cur));
+  return out;
+}
+function _finalizeGroup(calls) {
+  const first = calls[0];
+  const last = calls[calls.length - 1];
+  let totalDur = 0;
+  let sawAny = false;
+  for (const c of calls) {
+    if (c.duration != null && !isNaN(c.duration)) {
+      totalDur += Number(c.duration);
+      sawAny = true;
+    }
+  }
+  const parts = calls.map(c => (c.transcript || "").trim()).filter(s => s.length > 0);
+  return {
+    kind: calls.length > 1 ? "conversation" : "single",
+    count: calls.length,
+    tool: first.tool,
+    label: first.label,
+    ts: first.ts,
+    end_ts: last.ts,
+    duration: sawAny ? totalDur : null,
+    transcript: parts.join(" … "),
+    calls: calls,
+    // stable group key — used for "playing" highlight + expand/collapse state
+    key: first.tool + ":" + first.id,
+  };
+}
+
+function _toggleCatFilter(cat) {
+  if (_catFilters.has(cat)) _catFilters.delete(cat);
+  else _catFilters.add(cat);
+  document.querySelectorAll("#cat-legend .cat-dot").forEach(d => {
+    d.classList.toggle("active", _catFilters.has(d.dataset.cat));
+  });
+  const hint = document.getElementById("cat-hint");
+  if (hint) {
+    hint.textContent = _catFilters.size === 0
+      ? "(click a dot to filter)"
+      : "filtering: " + Array.from(_catFilters).join(", ");
+  }
+  renderRecent();
 }
 function _setFilterMode(mode) {
   // mode: "scan" | "hold-tg" | "hold-town"
@@ -466,8 +619,25 @@ function _showTuneInOverlay() {
 }
 
 function _updateRowHighlights() {
-  const rows = document.querySelectorAll("#recent-log .call-row");
-  rows.forEach(r => {
+  // Parent rows: highlight if ANY call in the conversation is the current one.
+  // This keeps the "playing" indicator visible even when the user has loaded
+  // a non-first member of a collapsed conversation via the expand UI.
+  document.querySelectorAll("#recent-log .call-row").forEach(r => {
+    let isCur = (_currentId != null && r.dataset.id == String(_currentId) && r.dataset.tool === _currentToolId);
+    if (!isCur && _currentId != null) {
+      // Walk the expanded children container (if any) to look for a match.
+      const k = r.dataset.convKey;
+      if (k) {
+        const children = document.querySelector(`#recent-log [data-conv-children="${CSS.escape(k)}"]`);
+        if (children) {
+          isCur = !!children.querySelector(`.conv-child[data-id="${String(_currentId)}"][data-tool="${_currentToolId}"]`);
+        }
+      }
+    }
+    r.classList.toggle("playing", isCur);
+  });
+  // Child rows: only the exact match gets the highlight.
+  document.querySelectorAll("#recent-log .conv-child").forEach(r => {
     const isCur = (_currentId != null && r.dataset.id == String(_currentId) && r.dataset.tool === _currentToolId);
     r.classList.toggle("playing", isCur);
   });
@@ -495,6 +665,32 @@ function _prevItemBeforeCurrent() {
   return null;
 }
 
+// Smart-mode auto-advance: jump to the FIRST call of the next conversation,
+// not the next call within the conversation we just finished. Implemented
+// by re-grouping _items and walking groups newer than the current one.
+function _nextConversationAfterCurrent() {
+  if (!_items.length || _currentId == null) return null;
+  const groups = groupCalls(_items, _CONV_WINDOW_S);
+  // Find which group the current call belongs to.
+  let curGroupIdx = -1;
+  for (let g = 0; g < groups.length; g++) {
+    for (const c of groups[g].calls) {
+      if (c.id === _currentId && c.tool === _currentToolId) { curGroupIdx = g; break; }
+    }
+    if (curGroupIdx !== -1) break;
+  }
+  if (curGroupIdx === -1) return null;
+  // Newer = lower index because list is newest-first.
+  for (let g = curGroupIdx - 1; g >= 0; g--) {
+    const grp = groups[g];
+    // pick the first call in the group that has a clip + passes filter
+    for (const c of grp.calls) {
+      if (c.has_clip && _passesFilter(c)) return c;
+    }
+  }
+  return null;
+}
+
 // keyboard shortcuts
 document.addEventListener("keydown", e => {
   if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
@@ -519,8 +715,10 @@ window.addEventListener("DOMContentLoaded", () => {
   p.addEventListener("ended", () => {
     _playerStateLed("idle");
     if (_smartMode) {
-      // try to advance to next-newer call (if one has arrived)
-      const n = _nextItemAfterCurrent();
+      // Advance to the NEXT CONVERSATION (not the next individual call within
+      // an already-collapsed conversation) — see research item #6. Falls back
+      // to next-newer call if grouping didn't find anything.
+      const n = _nextConversationAfterCurrent() || _nextItemAfterCurrent();
       if (n) setTimeout(() => loadCall(n), 250);
     }
   });
@@ -538,6 +736,15 @@ window.addEventListener("DOMContentLoaded", () => {
       if (chip.disabled) return;
       _markUserGestured();
       _setFilterMode(chip.dataset.mode);
+    });
+  });
+  // Category legend dot handlers — clicking a dot toggles that category
+  // filter on/off. Multiple selected categories are OR'd internally but
+  // visually AND'd with the focus filter (HOLD-TG / HOLD-TOWN).
+  document.querySelectorAll("#cat-legend .cat-dot").forEach(dot => {
+    dot.addEventListener("click", () => {
+      _markUserGestured();
+      _toggleCatFilter(dot.dataset.cat);
     });
   });
   // Tap-to-listen overlay click → counts as gesture, then auto-plays latest
@@ -583,26 +790,80 @@ async function renderRecent(){
       log.innerHTML = '<div class="ac-empty">(quiet)</div>';
       return;
     }
-    // Build rows without inline audio (player is at the top, persistent)
-    log.innerHTML = top.map(it => {
-      const dur = it.duration != null ? (it.duration < 60 ? it.duration.toFixed(1)+"s" : (it.duration/60).toFixed(1)+"m") : "—";
-      const ts = new Date(it.ts*1000).toLocaleTimeString([], {hour12:false});
-      const icon = it.has_clip ? "▶" : "·";
-      const filterClass = _passesFilter(it) ? "" : " filtered-out";
-      const tx = it.transcript
-        ? `<div class="call-tx${filterClass}">"${it.transcript.replace(/</g,'&lt;')}"</div>`
+    // Group consecutive same-TG calls into conversations (research item #6).
+    // Each group's data-key uses the FIRST call's tool+id — stable across
+    // refresh as long as that first call is still in the window.
+    const groups = groupCalls(top, _CONV_WINDOW_S);
+    const fmtDur = d => d == null ? "—" : (d < 60 ? d.toFixed(1)+"s" : (d/60).toFixed(1)+"m");
+    log.innerHTML = groups.map(g => {
+      const first = g.calls[0];
+      const dur = fmtDur(g.duration);
+      const ts = new Date(g.ts*1000).toLocaleTimeString([], {hour12:false});
+      const icon = first.has_clip ? "▶" : "·";
+      // Filter passes if ANY child call passes — a conversation hides only
+      // when every member is filtered out. Stops users from losing a whole
+      // conversation just because some members fail the category filter.
+      const groupPasses = g.calls.some(c => _passesFilter(c));
+      const filterClass = groupPasses ? "" : " filtered-out";
+      const catClass = " cat-" + classifyCall(g.label);
+      const isExpanded = _expandedConvs.has(g.key);
+      const badge = g.count >= 2
+        ? `<span class="conv-badge${isExpanded?' expanded':''}" data-conv-key="${g.key}" title="${g.count} back-to-back calls — click to expand">[+${g.count}]</span>`
+        : "";
+      const txEsc = (g.transcript || "").replace(/</g,'&lt;');
+      const tx = txEsc
+        ? `<div class="call-tx${filterClass}">"${txEsc}"</div>`
         : `<div class="call-tx empty${filterClass}">(no transcript)</div>`;
-      return `<div class="call-row${filterClass}" data-id="${it.id}" data-tool="${it.tool}" data-key="${_itemKey(it)}">
+      // Children: render only when expanded, but always present in markup so
+      // the per-call click handler is in place. Hidden via CSS display:none.
+      let children = "";
+      if (g.count >= 2) {
+        const childRows = g.calls.map(c => {
+          const cIcon = c.has_clip ? "▶" : "·";
+          const cTs = new Date(c.ts*1000).toLocaleTimeString([], {hour12:false});
+          const cDur = fmtDur(c.duration);
+          return `<div class="conv-child${catClass}" data-id="${c.id}" data-tool="${c.tool}" data-key="${_itemKey(c)}">
+            <span class="play-icon">${cIcon}</span>
+            <span class="ts">${cTs}</span>
+            <span class="label">${(c.transcript || "(no transcript)").replace(/</g,'&lt;')}</span>
+            <span class="dur">${cDur}</span>
+          </div>`;
+        }).join("");
+        children = `<div class="conv-children" data-conv-children="${g.key}" style="display:${isExpanded?'block':'none'}">${childRows}</div>`;
+      }
+      return `<div class="call-row${filterClass}${catClass}" data-id="${first.id}" data-tool="${first.tool}" data-key="${_itemKey(first)}" data-conv-key="${g.key}" data-conv-count="${g.count}">
         <span class="play-icon">${icon}</span>
         <span class="ts">${ts}</span>
-        <span class="label"><span class="src">${it.tool}</span>${it.label}</span>
+        <span class="label">${badge}<span class="src">${g.tool}</span>${g.label}</span>
         <span class="dur">${dur}</span>
-      </div>${tx}`;
+      </div>${tx}${children}`;
     }).join("");
-    // Wire row clicks via delegation (rebuilt each render but handler attaches fresh)
+    // Row click → play the FIRST call of the conversation (anchor).
+    // [+N] badge click → toggle expand, swallowing the row click.
+    // Child row click → play that specific call.
     log.querySelectorAll(".call-row").forEach(row => {
+      row.addEventListener("click", e => {
+        if (e.target.closest(".conv-badge")) return; // badge handler will run
+        _markUserGestured();
+        const it = _findItemByKey(row.dataset.key);
+        if (it) loadCall(it);
+      });
+    });
+    log.querySelectorAll(".conv-badge").forEach(b => {
+      b.addEventListener("click", e => {
+        e.stopPropagation();
+        _markUserGestured();
+        const k = b.dataset.convKey;
+        const wasExpanded = _expandedConvs.has(k);
+        if (wasExpanded) _expandedConvs.delete(k); else _expandedConvs.add(k);
+        b.classList.toggle("expanded", !wasExpanded);
+        const children = log.querySelector(`[data-conv-children="${CSS.escape(k)}"]`);
+        if (children) children.style.display = wasExpanded ? "none" : "block";
+      });
+    });
+    log.querySelectorAll(".conv-child").forEach(row => {
       row.addEventListener("click", () => {
-        _markUserGestured(); // row click counts as the gesture that unlocks autoplay
+        _markUserGestured();
         const it = _findItemByKey(row.dataset.key);
         if (it) loadCall(it);
       });
