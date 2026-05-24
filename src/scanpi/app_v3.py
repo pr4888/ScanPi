@@ -120,6 +120,8 @@ DASHBOARD_BODY = """
   .conv-child .label { color:var(--green-dim); font-style:italic; }
   .conv-child .dur { color:var(--green-dim); font-variant-numeric:tabular-nums; font-size:10px; text-align:right; }
 
+  /* multi-site federation badge (cross-node canonical call) */
+  .multi-site-badge { color:var(--green-glow); font-size:10px; padding:1px 4px; margin-right:4px; border:1px solid var(--green-glow); border-radius:3px; letter-spacing:1px; }
   /* recent calls log — rows are clickable, no inline audio */
   #recent-log { max-height:440px; overflow-y:auto; }
   /* Per-row grid: [play-icon][star][ts][label][dur]. Star sits between
@@ -820,7 +822,14 @@ function loadCall(it, autoplay = true) {
   // No cache-buster — clip URLs are content-addressable (call id won't change
   // what the server returns). Cache-buster breaks browser audio progressive
   // playback in some cases.
-  const url = `/tools/${it.tool}/api/clip/${it.id}`;
+  // Multi-site picking: if this call has a cross-node canonical record with
+  // a best_audio_url, play THAT (peer-reachable URL chosen by max SNR) so
+  // the strongest receive plays instead of always the local capture.
+  let url = `/tools/${it.tool}/api/clip/${it.id}`;
+  const canon = (it.tool === "op25") ? _canonicalByLocal.get(String(it.id)) : null;
+  if (canon && canon.canonical_call && canon.canonical_call.best_audio_url) {
+    url = canon.canonical_call.best_audio_url;
+  }
   // only swap src if it's a different clip — avoids re-fetching the same audio
   if (player.dataset.key !== _itemKey(it)) {
     player.src = url;
@@ -1118,8 +1127,43 @@ function _sortKey(a, b) {
   return b.ts - a.ts;
 }
 
+// Cache of {local_host}:{call_id} → canonical record, refreshed each
+// renderRecent tick from /api/federation/canonical_calls. When a row's
+// (local_host, call_id) appears in any capture's canonical, we render a
+// "+N nodes" badge and swap the audio src to canonical.best_audio_url so
+// the dashboard plays whichever node had the strongest receive.
+let _canonicalByLocal = new Map();   // call_id (number-as-string) -> canonical record
+let _localHost = "";                 // pi's own hostname (from /api/health)
+
+async function _refreshCanonical(localHost) {
+  try {
+    const r = await fetch("/api/federation/canonical_calls?since_s=900").then(r=>r.json());
+    const map = new Map();
+    for (const c of (r.canonical_calls || [])) {
+      const caps = c.captures || [];
+      for (const cap of caps) {
+        if (cap.source_host === localHost && cap.call_id != null) {
+          map.set(String(cap.call_id), c);
+        }
+      }
+    }
+    _canonicalByLocal = map;
+  } catch (_) {
+    _canonicalByLocal = new Map();
+  }
+}
+
 async function renderRecent(){
   try {
+    // First time only, fetch our own hostname so we can correlate local
+    // calls against canonical records.
+    if (!_localHost) {
+      try { _localHost = (await fetch("/api/health").then(r=>r.json())).host || ""; }
+      catch(_) { _localHost = ""; }
+    }
+    // Refresh canonical map alongside per-tool recents — same network round
+    // so the data is consistent.
+    const canonicalPromise = _localHost ? _refreshCanonical(_localHost) : Promise.resolve();
     const toolsResp = await fetch("/api/tools").then(r=>r.json());
     const items = [];
     for(const t of toolsResp.tools){
@@ -1135,6 +1179,7 @@ async function renderRecent(){
         });
       } catch(_) {}
     }
+    await canonicalPromise;
     // Two views: chronological (for newest-arrival detection) and display
     // (sorted by priority then ts). _items keeps the display order so that
     // J/K next/prev navigate exactly what the user sees.
@@ -1182,6 +1227,16 @@ async function renderRecent(){
       const badge = g.count >= 2
         ? `<span class="conv-badge${isExpanded?' expanded':''}" data-conv-key="${g.key}" title="${g.count} back-to-back calls — click to expand">[+${g.count}]</span>`
         : "";
+      // Multi-site federation badge — when the cross-node correlator has
+      // matched this call to captures from peer nodes too, show "+N nodes"
+      // so the user knows the call has multiple receivers. Tooltip lists
+      // capturing hosts. Audio src below also gets swapped to the canonical
+      // best_audio_url (chosen by correlator on max SNR).
+      const canon = first.tool === "op25" ? _canonicalByLocal.get(String(first.id)) : null;
+      const nNodes = canon ? (canon.canonical_call?.capturing_nodes || canon.captures?.length || 0) : 0;
+      const fedBadge = (canon && nNodes >= 2)
+        ? `<span class="multi-site-badge" title="captured by ${nNodes} nodes: ${(canon.captures||[]).map(c=>c.source_host).join(', ')} — playing best (highest SNR)">📡 +${nNodes}</span>`
+        : "";
       // Show the priority chip only when the tool actually supplied one
       // (so GMRS rows — which have no TG priority — don't get a stale "P5").
       const prioChip = (first.priority != null) ? `<span class="prio">P${prio}</span>` : "";
@@ -1218,7 +1273,7 @@ async function renderRecent(){
         <span class="play-icon">${icon}</span>
         <button class="star-btn${starClass}" title="${starred?'Unstar':'Star'}">${starGlyph}</button>
         <span class="ts">${ts}</span>
-        <span class="label">${badge}<span class="src">${g.tool}</span>${g.label}${prioChip}</span>
+        <span class="label">${badge}${fedBadge}<span class="src">${g.tool}</span>${g.label}${prioChip}</span>
         <span class="dur">${dur}</span>
       </div>${tx}${children}`;
     }).join("");
@@ -1817,7 +1872,13 @@ def create_app(registry: ToolRegistry, coordinator: SdrCoordinator) -> FastAPI:
 
     @app.get("/api/health")
     def health():
-        return {"status": "ok", "tools": [t.id for t in registry.all()], "active_sdr": coordinator.active}
+        import socket as _sock
+        return {
+            "status": "ok",
+            "tools": [t.id for t in registry.all()],
+            "active_sdr": coordinator.active,
+            "host": _sock.gethostname().split(".", 1)[0],  # dashboard needs this to key canonical lookups
+        }
 
     # ---------------------------------------------------------------- federation
     #
