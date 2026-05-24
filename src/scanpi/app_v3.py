@@ -962,6 +962,11 @@ async function renderRecent(){
     const newestChrono = chronoSorted[0] || null;
     const prevNewest = _newestChronoItem;
     _newestChronoItem = newestChrono;
+    // prevTop captures the previous priority-sorted head before we reassign
+    // _items below — Latest-mode arrival logic compares to it to decide
+    // whether to interrupt. Without it (dropped in the 3-way merge today)
+    // the dashboard threw ReferenceError: prevTop is not defined.
+    const prevTop = _items[0];
     _items = top;
     document.getElementById("feed-count").textContent = items.length+" events";
     const log = document.getElementById("recent-log");
