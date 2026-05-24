@@ -111,7 +111,7 @@ DASHBOARD_BODY = """
   .conv-badge:hover { color:var(--amber); border-color:var(--amber); background:rgba(255,179,71,0.06); }
   .conv-badge.expanded { color:var(--green-glow); border-color:var(--green-dim); }
   .conv-children { padding:0 0 6px 12px; background:rgba(0,0,0,0.18); border-bottom:1px dashed var(--border); }
-  .conv-child { display:grid; grid-template-columns: 28px 70px 1fr 60px; gap:8px; padding:4px 6px 4px 12px; font-size:11px; align-items:center; cursor:pointer; border-left:6px solid transparent; }
+  .conv-child { display:grid; grid-template-columns: 28px 22px 70px 1fr 60px; gap:8px; padding:4px 6px 4px 12px; font-size:11px; align-items:center; cursor:pointer; border-left:6px solid transparent; }
   .conv-child:hover { background:rgba(111,255,157,0.06); }
   .conv-child.playing { background:rgba(0,255,102,0.10); }
   .conv-child .play-icon { color:var(--green-dim); font-size:12px; text-align:center; }
@@ -122,13 +122,29 @@ DASHBOARD_BODY = """
 
   /* recent calls log — rows are clickable, no inline audio */
   #recent-log { max-height:440px; overflow-y:auto; }
-  .call-row { display:grid; grid-template-columns: 28px 70px 1fr 60px; gap:8px; padding:8px 6px 8px 12px; border-bottom:1px dashed var(--border); font-size:12px; align-items:center; cursor:pointer; transition:background 0.1s; border-left:6px solid transparent; }
+  /* Per-row grid: [play-icon][star][ts][label][dur]. Star sits between
+     the play glyph and timestamp so the click target is obvious. */
+  .call-row { display:grid; grid-template-columns: 28px 22px 70px 1fr 60px; gap:8px; padding:8px 6px 8px 12px; border-bottom:1px dashed var(--border); font-size:12px; align-items:center; cursor:pointer; transition:background 0.1s; border-left:6px solid transparent; }
   .call-row:hover { background:rgba(111,255,157,0.06); }
   .call-row.playing { background:rgba(0,255,102,0.10); }
   .call-row .play-icon { color:var(--green-dim); font-size:13px; text-align:center; }
   .call-row.playing .play-icon { color:var(--green-glow); }
   .call-row .ts { color:var(--amber); font-variant-numeric:tabular-nums; font-family: "Consolas",monospace; }
   .call-row .label { color:var(--green); }
+  /* Star toggle — ☆ idle, ⭐ active. We stop click propagation in JS so
+     hitting the star doesn't also trigger row click → loadCall. */
+  .call-row .star-btn,
+  .conv-child .star-btn { background:transparent; border:none; color:var(--green-deep); font-size:14px; cursor:pointer; padding:0; line-height:1; text-align:center; transition:color 0.1s; }
+  .call-row .star-btn:hover,
+  .conv-child .star-btn:hover { color:var(--amber); }
+  .call-row .star-btn.starred,
+  .conv-child .star-btn.starred { color:#ffd45e; text-shadow:0 0 4px rgba(255,212,94,0.5); }
+  /* Starred rows get an amber inset glow on the LEFT, separate from the
+     6px category color stripe (which still owns border-left). This keeps
+     category readable while making favorites pop. */
+  .call-row.starred { box-shadow:inset 4px 0 0 rgba(255,212,94,0.45),
+                                 0 0 8px rgba(255,212,94,0.10); }
+  .conv-child.starred { box-shadow:inset 4px 0 0 rgba(255,212,94,0.45); }
   .call-row .label .src { color:var(--green-dim); font-size:10px; text-transform:uppercase; letter-spacing:1px; margin-right:6px; }
   .call-row .label .prio { color:var(--amber-dim); font-size:9px; text-transform:uppercase; letter-spacing:1px; margin-left:6px; padding:1px 5px; border:1px solid var(--border); border-radius:2px; }
   .call-row .dur { color:var(--green-dim); font-variant-numeric:tabular-nums; font-size:11px; text-align:right; }
@@ -264,8 +280,11 @@ DASHBOARD_BODY = """
       </div>
       <div id="np-tx" style="color:var(--green);font-size:12px;font-style:italic;min-height:18px;margin-bottom:8px">…</div>
       <audio id="player" preload="metadata" style="width:100%;height:40px"></audio>
-      <div style="font-size:10px;color:var(--green-dim);margin-top:6px;letter-spacing:1px">
-        SPACE = play/pause · J = prev call · K = next call · L = jump to newest · M = mute · S = cycle playback mode
+      <div style="display:flex;gap:8px;margin-top:6px;align-items:center">
+        <button class="filter-chip" id="np-skip-btn" title="Skip to next call (also K)">▶▶ SKIP</button>
+        <span style="font-size:10px;color:var(--green-dim);letter-spacing:1px;flex:1">
+          SPACE = play/pause · J = prev call · K = next call · L = jump to newest · M = mute · S = cycle playback mode
+        </span>
       </div>
     </div>
 
@@ -289,11 +308,18 @@ DASHBOARD_BODY = """
     </div>
   </div>
 
-  <!-- Right column: skies + simple system info -->
+  <!-- Right column: skies + bursts + simple system info -->
   <div>
     <div class="scanner-panel">
       <h3>Skies <span style="float:right;color:var(--green-dim);font-weight:normal" id="ac-count">— aircraft</span></h3>
       <div id="aircraft-list"><div class="ac-empty">Loading…</div></div>
+    </div>
+
+    <div class="scanner-panel" style="margin-top:14px" id="bursts-panel">
+      <h3>Bursts (last hour)
+        <span style="float:right;color:var(--amber-dim);font-weight:normal;font-size:10px;letter-spacing:1px" id="bursts-meta">—</span>
+      </h3>
+      <div id="bursts-list" style="font-size:11px;color:var(--green-dim);line-height:1.5">Loading…</div>
     </div>
 
     <div class="scanner-panel" style="margin-top:14px">
@@ -463,6 +489,99 @@ let _userHasGestured = false; // set true once user has clicked play / a row —
 let _catFilters = new Set(); // optional set of category names to AND with focus filter
 let _expandedConvs = new Set(); // group keys (tool+tg+first_id) currently expanded
 const _CONV_WINDOW_S = 30;   // conversation-grouping window — matches _call_grouping.py default
+
+// ── Engagement instrumentation (docs/architecture-vision.md §3 #2) ──
+// Emit play / skip / star events so the NUC's relevance ranker has signal.
+// Star state ALSO lives in localStorage for graceful degradation when the
+// server endpoint is unreachable — the row glow still works offline.
+//
+// "played" is only emitted after the listener actually heard ≥1s of audio
+// (player.currentTime > 1 in a 'timeupdate' tick). A click → skip in <1s
+// emits "skipped" instead. This is the cleanest signal for the ranker:
+// "did the user listen, or did they bail?"
+const _STAR_LS_KEY = "scanpi.engagement.stars.v1";
+const _PLAYED_THRESHOLD_S = 1.0;
+// "playedEmittedFor" — set of "tool:id" we've already counted as a play
+// in this page-load. Stops duplicate emits on pause/resume.
+const _playedEmittedFor = new Set();
+// Tracks the most-recent loadCall — used to emit "skipped" when the user
+// loads another call (or hits skip/J/K) before crossing the play threshold.
+let _activePlayEvent = null;  // { tool, callId, tgName, startedAt }
+
+function _loadStarSet() {
+  try {
+    const raw = localStorage.getItem(_STAR_LS_KEY);
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw);
+    return new Set(Array.isArray(arr) ? arr : []);
+  } catch (_) { return new Set(); }
+}
+function _saveStarSet(s) {
+  try { localStorage.setItem(_STAR_LS_KEY, JSON.stringify(Array.from(s))); }
+  catch (_) { /* localStorage may be disabled — degrade silently */ }
+}
+let _starredKeys = _loadStarSet();
+function _isStarred(it) { return _starredKeys.has(_itemKey(it)); }
+
+// Best-effort fire-and-forget. We DO NOT await this — engagement is
+// telemetry, not part of the playback critical path. Errors are silently
+// swallowed (network down, server restarting, etc.).
+function _engagementSend(payload) {
+  try {
+    fetch("/v1/engagement", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      keepalive: true,  // survive page unload mid-emit
+    }).catch(()=>{});
+  } catch (_) { /* unreachable browsers: just drop */ }
+}
+
+// Mark the previous active call as "skipped" if it never crossed the play
+// threshold. Called whenever the user navigates away — loadCall, J/K, skip
+// button, ended event in some modes. Idempotent via _activePlayEvent reset.
+function _maybeEmitSkipForActive() {
+  if (!_activePlayEvent) return;
+  const ev = _activePlayEvent;
+  _activePlayEvent = null;
+  const key = ev.tool + ":" + ev.callId;
+  if (_playedEmittedFor.has(key)) return;  // already counted as a play
+  _engagementSend({
+    tool: ev.tool, call_id: ev.callId, event: "skipped",
+    tg_name: ev.tgName || null,
+  });
+}
+
+// Toggle star state and emit starred/unstarred. Persists in localStorage
+// IMMEDIATELY so the UI reflects truth even if the server emit fails.
+function _toggleStar(it) {
+  if (!it) return;
+  const key = _itemKey(it);
+  const wasStarred = _starredKeys.has(key);
+  if (wasStarred) _starredKeys.delete(key);
+  else _starredKeys.add(key);
+  _saveStarSet(_starredKeys);
+  _engagementSend({
+    tool: it.tool, call_id: it.id,
+    event: wasStarred ? "unstarred" : "starred",
+    tg_name: it.label || null,
+  });
+  // Re-render star glyph + amber glow on this row (and any child / parent
+  // mirror) without re-fetching the whole feed.
+  _refreshStarVisuals(key);
+}
+function _refreshStarVisuals(key) {
+  const isStarred = _starredKeys.has(key);
+  document.querySelectorAll(`[data-key="${CSS.escape(key)}"]`).forEach(el => {
+    el.classList.toggle("starred", isStarred);
+    const btn = el.querySelector(".star-btn");
+    if (btn) {
+      btn.textContent = isStarred ? "★" : "☆";
+      btn.classList.toggle("starred", isStarred);
+      btn.title = isStarred ? "Unstar" : "Star";
+    }
+  });
+}
 
 // Rough "town" inference: first word of the TG name, lowercase.
 // "Groton Town PD" -> "groton", "Norwich Fire" -> "norwich", "CSP Troop D Dispatch" -> "csp".
@@ -677,6 +796,14 @@ function _cyclePlaybackMode() {
 function loadCall(it, autoplay = true) {
   if (!it || !it.has_clip) return;
   const player = document.getElementById("player");
+  // If we're switching away from a different call that we never crossed
+  // the "played" threshold on, emit a "skipped" for it BEFORE we forget.
+  // Same-clip reload (e.g. user clicks the row again) shouldn't count as
+  // a skip — the key check below handles that.
+  if (_activePlayEvent &&
+      (_activePlayEvent.tool !== it.tool || _activePlayEvent.callId !== it.id)) {
+    _maybeEmitSkipForActive();
+  }
   // No cache-buster — clip URLs are content-addressable (call id won't change
   // what the server returns). Cache-buster breaks browser audio progressive
   // playback in some cases.
@@ -690,6 +817,12 @@ function loadCall(it, autoplay = true) {
   _currentId = it.id;
   _currentToolId = it.tool;
   _currentLabel = it.label;
+  // Stage the new "active play" — turned into "played" by timeupdate once
+  // we cross _PLAYED_THRESHOLD_S, or "skipped" if loadCall fires again first.
+  _activePlayEvent = {
+    tool: it.tool, callId: it.id, tgName: it.label,
+    startedAt: Date.now() / 1000,
+  };
   // catch-up: remember we've played this one so it won't re-queue
   if (_playbackMode === "catchup") {
     _seenCallKeys.add(_itemKey(it));
@@ -835,6 +968,31 @@ window.addEventListener("DOMContentLoaded", () => {
   if (!p) return;
   p.addEventListener("play", () => { _markUserGestured(); _playerStateLed("playing"); });
   p.addEventListener("pause", () => _playerStateLed("paused"));
+  // ENGAGEMENT: emit "played" once player.currentTime crosses 1s of actual
+  // playback (the spec's "after 1s of actual playback" criterion). This is
+  // stricter than "1s of wall-clock" — a paused player doesn't accumulate.
+  // We also re-arm only when loadCall() refreshes _activePlayEvent.
+  p.addEventListener("timeupdate", () => {
+    if (!_activePlayEvent) return;
+    if (p.currentTime < _PLAYED_THRESHOLD_S) return;
+    const ev = _activePlayEvent;
+    const key = ev.tool + ":" + ev.callId;
+    if (_playedEmittedFor.has(key)) return;  // already counted
+    _playedEmittedFor.add(key);
+    _engagementSend({
+      tool: ev.tool, call_id: ev.callId, event: "played",
+      tg_name: ev.tgName || null,
+      // duration_s here is "elapsed playback so far" — not clip length.
+      // The listener may pause / skip mid-call; the emit at threshold is
+      // a single best-effort sample. We accept the noise as an MVP tradeoff
+      // (a more accurate measurement would emit again on pause / ended /
+      // unload, deduping server-side).
+      duration_s: Number(p.currentTime.toFixed(2)),
+    });
+    // Played counts — clear active so a subsequent loadCall doesn't ALSO
+    // emit a skip for the same row.
+    _activePlayEvent = null;
+  });
   p.addEventListener("ended", () => {
     _playerStateLed("idle");
     // Latest mode: don't auto-advance from here — new calls interrupt via
@@ -857,6 +1015,19 @@ window.addEventListener("DOMContentLoaded", () => {
   p.addEventListener("error", () => {
     document.getElementById("np-tx").textContent = "(playback error — clip may still be transcoding)";
   });
+  // Skip button — manual next + emit "skipped" for current if not yet played.
+  const skipBtn = document.getElementById("np-skip-btn");
+  if (skipBtn) {
+    skipBtn.addEventListener("click", () => {
+      _markUserGestured();
+      const n = _nextItemAfterCurrent();
+      if (n) loadCall(n);
+      else _maybeEmitSkipForActive();  // no next → still record the skip
+    });
+  }
+  // Page unload — best-effort flush any in-flight skip so the ranker
+  // sees it. keepalive flag on fetch makes this survive the navigation.
+  window.addEventListener("beforeunload", () => { _maybeEmitSkipForActive(); });
   // Detect user scrolling the call list (so we don't yank their view on refresh)
   const log = document.getElementById("recent-log");
   if (log) {
@@ -1014,8 +1185,12 @@ async function renderRecent(){
           const cTs = new Date(c.ts*1000).toLocaleTimeString([], {hour12:false});
           const cDur = fmtDur(c.duration);
           const cPrio = _prioOf(c);
-          return `<div class="conv-child${catClass}" data-id="${c.id}" data-tool="${c.tool}" data-key="${_itemKey(c)}" data-prio="${cPrio}">
+          const cStarred = _isStarred(c);
+          const cStarClass = cStarred ? " starred" : "";
+          const cStarGlyph = cStarred ? "★" : "☆";
+          return `<div class="conv-child${catClass}${cStarClass}" data-id="${c.id}" data-tool="${c.tool}" data-key="${_itemKey(c)}" data-prio="${cPrio}">
             <span class="play-icon">${cIcon}</span>
+            <button class="star-btn${cStarClass}" title="${cStarred?'Unstar':'Star'}">${cStarGlyph}</button>
             <span class="ts">${cTs}</span>
             <span class="label">${(c.transcript || "(no transcript)").replace(/</g,'&lt;')}</span>
             <span class="dur">${cDur}</span>
@@ -1023,8 +1198,12 @@ async function renderRecent(){
         }).join("");
         children = `<div class="conv-children" data-conv-children="${g.key}" style="display:${isExpanded?'block':'none'}">${childRows}</div>`;
       }
-      return `<div class="call-row${filterClass}${catClass}" data-id="${first.id}" data-tool="${first.tool}" data-key="${_itemKey(first)}" data-conv-key="${g.key}" data-conv-count="${g.count}" data-prio="${prio}">
+      const starred = _isStarred(first);
+      const starClass = starred ? " starred" : "";
+      const starGlyph = starred ? "★" : "☆";
+      return `<div class="call-row${filterClass}${catClass}${starClass}" data-id="${first.id}" data-tool="${first.tool}" data-key="${_itemKey(first)}" data-conv-key="${g.key}" data-conv-count="${g.count}" data-prio="${prio}">
         <span class="play-icon">${icon}</span>
+        <button class="star-btn${starClass}" title="${starred?'Unstar':'Star'}">${starGlyph}</button>
         <span class="ts">${ts}</span>
         <span class="label">${badge}<span class="src">${g.tool}</span>${g.label}${prioChip}</span>
         <span class="dur">${dur}</span>
@@ -1032,10 +1211,12 @@ async function renderRecent(){
     }).join("");
     // Row click → play the FIRST call of the conversation (anchor).
     // [+N] badge click → toggle expand, swallowing the row click.
+    // ⭐ button click → toggle star, swallowing the row click.
     // Child row click → play that specific call.
     log.querySelectorAll(".call-row").forEach(row => {
       row.addEventListener("click", e => {
         if (e.target.closest(".conv-badge")) return; // badge handler will run
+        if (e.target.closest(".star-btn")) return;   // star handler will run
         _markUserGestured();
         const it = _findItemByKey(row.dataset.key);
         if (it) loadCall(it);
@@ -1053,8 +1234,19 @@ async function renderRecent(){
         if (children) children.style.display = wasExpanded ? "none" : "block";
       });
     });
+    // Star toggle — walks up to .call-row OR .conv-child, then to its data-key.
+    log.querySelectorAll(".star-btn").forEach(btn => {
+      btn.addEventListener("click", e => {
+        e.stopPropagation();   // don't let the click bubble into loadCall
+        const host = btn.closest("[data-key]");
+        if (!host) return;
+        const it = _findItemByKey(host.dataset.key);
+        if (it) _toggleStar(it);
+      });
+    });
     log.querySelectorAll(".conv-child").forEach(row => {
-      row.addEventListener("click", () => {
+      row.addEventListener("click", e => {
+        if (e.target.closest(".star-btn")) return;
         _markUserGestured();
         const it = _findItemByKey(row.dataset.key);
         if (it) loadCall(it);
@@ -1146,7 +1338,47 @@ async function renderSkies(){
   }
 }
 
-renderTools(); renderScanner(); renderRecent(); renderSkies();
+// ── Bursts panel — per-TG Poisson anomaly burst detector ──
+// docs/architecture-vision.md §3 #4. Surfaces recent burst alerts from
+// the OP25 detector. Hidden gracefully when op25 isn't running (404
+// means the tool isn't loaded; we just say "—").
+async function renderBursts(){
+  const list = document.getElementById("bursts-list");
+  const meta = document.getElementById("bursts-meta");
+  try {
+    const r = await fetch("/tools/op25/api/bursts?hours=1&limit=10");
+    if (!r.ok) {
+      list.innerHTML = '<div class="ac-empty">(op25 not loaded)</div>';
+      meta.textContent = "—";
+      return;
+    }
+    const data = await r.json();
+    const bursts = data.bursts || [];
+    const snap = data.snapshot || {};
+    const tgsTracked = snap.tg_count || 0;
+    meta.textContent = bursts.length + " · " + tgsTracked + " TGs tracked";
+    if (!bursts.length) {
+      list.innerHTML = '<div class="ac-empty">(no bursts — calm)</div>';
+      return;
+    }
+    list.innerHTML = bursts.map(b => {
+      const ago = fmtAgo(b.start_ts);
+      const label = b.tg_name || ("TG " + b.tgid);
+      const match = (b.alert_match || "").replace(/</g, "&lt;");
+      return `<div style="border-bottom:1px dashed var(--border);padding:4px 0">
+        <div style="color:var(--amber);font-size:11px">${label}
+          <span style="float:right;color:var(--green-dim)">${ago}</span>
+        </div>
+        <div style="color:var(--green-dim);font-size:10px;letter-spacing:1px">${match}</div>
+      </div>`;
+    }).join("");
+  } catch (e) {
+    list.innerHTML = '<div class="ac-empty">bursts unavailable</div>';
+    meta.textContent = "—";
+  }
+}
+
+renderTools(); renderScanner(); renderRecent(); renderSkies(); renderBursts();
 // Refresh intervals — keep these MILD. Faster intervals cause visible
 // page churn ("the site keeps refreshing itself"). The persistent player
 // at the top is the only thing that absolutely must stay responsive, and
@@ -1155,6 +1387,7 @@ renderTools(); renderScanner(); renderRecent(); renderSkies();
 setInterval(renderScanner, 5000);   // status LEDs + frequency display
 setInterval(renderRecent, 10000);   // call list (rebuilds full log)
 setInterval(renderSkies, 8000);     // ADS-B aircraft list
+setInterval(renderBursts, 15000);   // burst panel (anomaly detector)
 setInterval(renderTools, 30000);    // hamburger drawer (only visible when open)
 </script>
 <script>
@@ -1410,6 +1643,34 @@ def create_app(registry: ToolRegistry, coordinator: SdrCoordinator) -> FastAPI:
     def coord_deactivate():
         coordinator.deactivate()
         return {"active": coordinator.active}
+
+    # ------------------------------------------------------------- engagement
+    # Per docs/architecture-vision.md §3, item #2: collect play / skip /
+    # star events from the dashboard player so the NUC's ranker has signal
+    # to learn from. Returns 204 even on validation failure — engagement
+    # is fire-and-forget telemetry, not a critical write path.
+    @app.post("/v1/engagement", status_code=204)
+    def engagement_record(body: dict):
+        from fastapi.responses import Response as _R
+        from .engagement import log_event as _log_event
+        try:
+            tool = str(body.get("tool", "") or "")
+            event = str(body.get("event", "") or "")
+            call_id = body.get("call_id")
+            tg_name = body.get("tg_name")
+            duration_s = body.get("duration_s")
+            if duration_s is not None:
+                try:
+                    duration_s = float(duration_s)
+                except (TypeError, ValueError):
+                    duration_s = None
+            _log_event(
+                tool=tool, call_id=call_id, event=event,
+                tg_name=tg_name, duration_s=duration_s,
+            )
+        except Exception:
+            log.exception("engagement endpoint swallowed error")
+        return _R(status_code=204)
 
     @app.get("/tools/{tool_id}/", response_class=HTMLResponse)
     def tool_page(tool_id: str):

@@ -14,12 +14,15 @@ from ...alerts import scan as scan_alerts
 from ...notify import fire_webhook
 from ...tools import Tool, ToolStatus
 from ...retention import RetentionConfig, RetentionManager
+from ... import mqtt_topics as _mqtt_topics
 from ..gmrs import _serve_file_with_range  # reuse range-aware audio serving
 from ..gmrs.transcriber import TranscribeJob, TranscriptionWorker
+from .anomaly import BurstDetector
 from .bridge import ActiveCall, OP25Bridge, BridgeConfig
 from .channels import classify, load_talkgroups
 from .db import OP25DB
 from .publisher import CallPublisher, CallPublisherConfig
+from .anomaly import BurstDetector
 # Watchdog logic lives in its own module so tests can exercise it without
 # pulling in fastapi or the decoder bridge.  Re-export for back-compat.
 from .watchdog import (  # noqa: F401 — public re-exports
@@ -100,6 +103,23 @@ class OP25Tool(Tool):
             audio_url_base=_audio_url_base,
             web_port=_web_port,
         ))
+
+        # ---------------------------------------------------------------- anomaly detector
+        # Per-TG Poisson burst detector (docs/architecture-vision.md §3 #4).
+        # State persists across restarts so the 7-day EMA baseline survives
+        # reboots. Loaded eagerly so the first close_call after startup has
+        # a real baseline to compare against.
+        self._anomaly = BurstDetector(
+            state_path=data_dir / "op25_anomaly_baseline.json",
+            autoload=True,
+        )
+        # MQTT — best-effort, lazy-init. Burst alerts are published via
+        # this client, but the detector + DB write still work without it.
+        # Note: this is the BurstDetector's own MQTT client, separate from
+        # the CallPublisher above. Could be consolidated later.
+        self._mqtt_client = None
+        self._mqtt_url = cfg.get("mqtt_url") or os.environ.get("SCANPI_MQTT_URL", "mqtt://localhost:1883")
+        self._mqtt_connect_attempted = False
 
     # --- lifecycle ------------------------------------------------------
 
@@ -215,6 +235,19 @@ class OP25Tool(Tool):
             self._call_publisher.stop()
         except Exception:
             log.exception("op25 federation call publisher stop failed")
+        if self._mqtt_client is not None:
+            try:
+                self._mqtt_client.loop_stop()
+                self._mqtt_client.disconnect()
+            except Exception:
+                log.debug("op25 mqtt disconnect raised", exc_info=True)
+            self._mqtt_client = None
+        # Persist anomaly state one last time — add_call saves opportunistically
+        # but a clean stop guarantees we don't lose the last few minutes.
+        try:
+            self._anomaly.save()
+        except Exception:
+            log.exception("anomaly save on stop failed")
         # DB stays open — historical reads still work while idle.
 
     def _on_clips_deleted(self, paths: list[str]):
@@ -243,6 +276,22 @@ class OP25Tool(Tool):
         if self._db is None:
             return
         self._db.close_call(call_id, end_ts, clip_path=clip_path)
+        # Burst detection — per docs/architecture-vision.md §3 #4. Fed at
+        # call finalize (not open) so the per-TG rate reflects completed
+        # traffic. Best-effort; never blocks call closure.
+        try:
+            row = self._db.conn.execute(
+                "SELECT tgid, tg_name FROM p25_calls WHERE id = ?", (call_id,),
+            ).fetchone()
+            if row and row["tgid"] is not None:
+                tgid = int(row["tgid"])
+                self._anomaly.add_call(tgid, end_ts)
+                burst = self._anomaly.check_burst(tgid)
+                if burst:
+                    self._handle_burst(call_id, tgid, row["tg_name"], burst, end_ts)
+        except Exception:
+            log.exception("burst detection failed for call %d", call_id)
+
         if clip_path and self._transcriber is not None:
             from ...profile import active_transcription_target
             target = active_transcription_target()
@@ -262,6 +311,102 @@ class OP25Tool(Tool):
             self._publish_federation_call(call_id)
         except Exception:
             log.exception("federation publish (close) failed for call %d", call_id)
+
+    def _handle_burst(self, call_id: int, tgid: int, tg_name: str | None,
+                       burst: dict, end_ts: float) -> None:
+        """Surface a burst alert: DB row update + MQTT publish.
+
+        DB write is the durable record; MQTT publish is the live fanout
+        (federation peers / NUC ranker subscribe). Failures are logged
+        but never raised — burst alerts are noisy good-to-have data,
+        not a critical signal.
+        """
+        log.warning(
+            "anomaly BURST tgid=%d (%s) current=%d baseline=%.2f severity=%s",
+            tgid, tg_name or "?", burst.get("current_15min"),
+            burst.get("baseline_15min", 0.0), burst.get("severity"),
+        )
+        # Stamp the alert on the DB row so the dashboard's existing
+        # alerts panel + alert_counts queries surface it without schema
+        # changes. We DON'T overwrite a pre-existing alert_kind (e.g.
+        # "fire" from transcript scan) — keyword wins, burst is added
+        # as alert_match suffix for visibility.
+        try:
+            existing = self._db.conn.execute(
+                "SELECT alert_kind, alert_match FROM p25_calls WHERE id = ?",
+                (call_id,),
+            ).fetchone()
+            if existing and not existing["alert_kind"]:
+                match = f"current={burst.get('current_15min')}/baseline={burst.get('baseline_15min')}"
+                self._db.conn.execute(
+                    "UPDATE p25_calls SET alert_kind = ?, alert_match = ? WHERE id = ?",
+                    ("burst", match, call_id),
+                )
+        except Exception:
+            log.exception("burst alert DB stamp failed")
+
+        # Publish best-effort. The publish suffix is `alerts/anomaly/op25/<tgid>`
+        # per the spec; mqtt_topics.publish prepends `scanpi/<host>/`.
+        client = self._mqtt_get_or_connect()
+        if client is None:
+            return
+        payload = {
+            "severity": burst.get("severity"),
+            "tgid": tgid,
+            "tg_name": tg_name,
+            "current_15min": burst.get("current_15min"),
+            "baseline_15min": burst.get("baseline_15min"),
+            "z_score": burst.get("z_score"),
+            "ts": end_ts,
+        }
+        suffix = f"alerts/anomaly/op25/{tgid}"
+        try:
+            import json as _json
+            _mqtt_topics.publish(
+                client, suffix, _json.dumps(payload),
+                qos=1, retain=False,
+            )
+        except Exception:
+            log.exception("burst alert MQTT publish failed")
+
+    def _mqtt_get_or_connect(self):
+        """Lazy paho client connect — once per process lifetime.
+
+        We don't reconnect on disconnect (the alerts publisher already
+        runs a heavier-weight reconnect loop; burst alerts are not the
+        critical pipeline). Returns None silently if paho isn't installed
+        or the broker is unreachable.
+        """
+        if self._mqtt_client is not None:
+            return self._mqtt_client
+        if self._mqtt_connect_attempted:
+            return None
+        self._mqtt_connect_attempted = True
+        try:
+            import paho.mqtt.client as mqtt  # type: ignore
+            from urllib.parse import urlparse
+            u = urlparse(self._mqtt_url)
+            host = u.hostname or "localhost"
+            port = u.port or 1883
+            try:
+                client = mqtt.Client(
+                    callback_api_version=mqtt.CallbackAPIVersion.VERSION1,
+                    client_id="scanpi-op25-anomaly",
+                    clean_session=True,
+                )
+            except AttributeError:
+                client = mqtt.Client(client_id="scanpi-op25-anomaly", clean_session=True)
+            if u.username:
+                client.username_pw_set(u.username, u.password or "")
+            client.connect(host, port, keepalive=60)
+            client.loop_start()
+            self._mqtt_client = client
+            log.info("op25 anomaly MQTT publisher connected to %s:%d", host, port)
+            return client
+        except Exception:
+            log.info("op25 anomaly MQTT publisher unavailable (will skip publishes)",
+                     exc_info=True)
+            return None
 
     def _on_transcribe_result(self, call_id: int, text: str | None, status: str):
         if self._db is None:
@@ -599,6 +744,35 @@ class OP25Tool(Tool):
             return {
                 "alerts": self._db.recent_alerts(limit),
                 "counts_24h": self._db.alert_counts_24h(),
+            }
+
+        @r.get("/bursts")
+        def bursts(hours: float = 1.0, limit: int = 20):
+            """Recent anomaly-burst alerts — alert_kind='burst' rows.
+
+            Feeds the dashboard's "Bursts (last hour)" panel — per
+            docs/architecture-vision.md §3 #4 (Per-TG anomaly detector).
+            Also returns the current detector snapshot so the panel can
+            show "TG X is at 8 calls vs baseline 1.5".
+            """
+            if not self._db:
+                return {"hours": hours, "bursts": [], "snapshot": {}}
+            since = time.time() - max(0.0, hours) * 3600 if hours > 0 else 0.0
+            try:
+                rows = self._db.conn.execute(
+                    "SELECT id, tgid, tg_name, start_ts, end_ts, alert_kind, alert_match "
+                    "FROM p25_calls WHERE alert_kind = 'burst' AND start_ts >= ? "
+                    "ORDER BY start_ts DESC LIMIT ?",
+                    (since, max(1, int(limit))),
+                ).fetchall()
+                burst_rows = [dict(r) for r in rows]
+            except Exception:
+                log.exception("burst query failed")
+                burst_rows = []
+            return {
+                "hours": hours,
+                "bursts": burst_rows,
+                "snapshot": self._anomaly.snapshot(),
             }
 
         @r.get("/hourly")

@@ -275,3 +275,96 @@ delivery + inevitable Pi-USB drama.
 - Cross-tailnet migration — wait for first non-Patrick named user
 - Frigate bridge — wait for a Frigate install in the neighborhood
 - LLM-rerank vs news feeds — pay when simple ranker proves insufficient
+
+---
+
+## Loop self-update protocol
+
+This doc is **canonical state**, not history. The /loop running on the
+project updates this file at the end of each tick — recording what
+shipped, what changed about the fleet, what's next. Future ticks
+**re-read this doc first** before deciding what to work on. Pattern:
+
+1. Loop does its substantive work (deploys, merges, code changes, etc).
+2. Loop appends/edits the "Latest state" block below with what landed,
+   what's deployed where, what changed about the hardware fleet.
+3. Loop updates the punch-list if items were completed or new ones
+   surfaced.
+4. Loop re-arms ScheduleWakeup with a prompt that says "re-read
+   docs/architecture-vision.md before choosing this tick's work."
+
+The loop's prompt stays short and stable; this doc carries the
+evolving context. That keeps the wakeup prompt from drifting into a
+500-line context dump.
+
+---
+
+## Latest state (live — updated by /loop)
+
+**Date:** 2026-05-24
+
+**Fleet:**
+- **scanpi** (= scanpi1, Pi 5, krakenrf, 100.99.6.75 / 192.168.4.57, port
+  8080) — NESDR SMArTee v5 **+ HackRF One just added** (Bus 001 Device 016).
+  HackRF tool loaded with `hackrf_gmrs_frs` profile, currently stopped.
+  OP25 active, CC locked, 76 TGs (now 874 after today's expansion). 113k
+  search-indexed transcripts. Geo: 438 pins. Alerts: 97 unacked.
+- **NUC** (t4-nuc11tnfi7, t4, 100.93.25.6 / 192.168.4.94, port 8090) —
+  USRP B200-mini + 2×HackRF + RTL/NESDR/YS1. ScanPi at `/opt/ScanPi`
+  (git checkout). Full distro.
+- **scanpi-1** (= scanpi2, Pi 4, erika, 100.91.90.37 / 192.168.4.73,
+  port 8080) — NESDR + pingUSB. Dad's house in Montville. Lite distro.
+
+All three nodes pulled to master tip today; scanpi2 + scanpi1 use flat
+tarball deploys, NUC uses git pull at `/opt/ScanPi`.
+
+**Recent shipped (2026-05-24):**
+- Federation Tier 1 scaffolding (mDNS discovery, mosquitto bridge
+  auto-config, source-tagged MQTT topics)
+- Dashboard rewrite: scanner-style main panel, hamburger drawer for tools,
+  persistent player, three-way playback modes (LATEST/SMART/CATCH-UP),
+  Hold-TG / Hold-Town focus filters, color-coded categories by agency,
+  conversation grouping, per-TG priority chips
+- Audio chain v3: clean `aresample=soxr + 200-3400 Hz bandpass + volume=2.0`
+  (no compressor/loudnorm — v2's loudnorm slammed transients on short
+  clips, audible as "clip then begin again")
+- Smarter OP25 watchdog: time-of-day-aware silence threshold +
+  CC-hunting gate (no more 15-min false-trips during evening lulls)
+- **Cross-node P25 call correlator** (`federation/correlator.py`) —
+  dedupes calls captured by multiple peers via `(NAC,WACN,TGID,RID,
+  500ms_window)` key, republishes canonical events. New endpoint
+  `GET /api/federation/canonical_calls`.
+- **Engagement instrumentation** — players emit play/skip/star events
+  to `engagement.db` for future ML ranker
+- **Per-TG Poisson anomaly burst detector** — flags TGs whose call rate
+  jumps >3σ above EMA baseline; alerts to MQTT + dashboard "Bursts"
+  panel
+- **`docs/extending.md`** (419 lines) — Tool extension contract for
+  companion packages (scanpi-sensors, scanpi-rtl433, etc.)
+- 874-entry CSWN talkgroup TSV deployed across all 3 nodes
+
+**Bugs fixed today:**
+- `ReferenceError: prevTop is not defined` in renderRecent (merge artifact)
+- Dashboard refresh-flicker (intervals bumped 2-4s → 5-30s)
+- Audio "clip then begin again" (Variant C chain backoff to .v3)
+
+**Still open (post-v0.4 punch list — see top of this doc):**
+- Multi-site UI badge + receiver picker (correlator backend is done;
+  dashboard work is the remaining ~1-day task)
+- "For you" ML ranker on NUC (item #3) — needs engagement data to
+  accumulate (a few days minimum)
+- MeshtasticTool (item #5) — blocked on Heltec WiFi LoRa 32 v3 hardware
+- Rtl433Tool (item #6)
+- Plumb OP25 RSSI/SNR + identify_p25_system NAC/WACN/SYSID through to
+  `ActiveCall` so the correlator's `best_audio_url` chooses the
+  strongest receive and the canonical key reflects multi-system mesh
+- Per-call RID exposed by bridge for future speaker tracking
+- Lost-on-merge: 4 deploy patches turned out to be 3-already-in-master
+  + 1 (prevTop) already fixed separately. Resolved.
+
+**Known user-visible bugs:**
+- Tailscale SSH re-auth prompts — user needs to update ACL `check` →
+  `accept` and save
+- "Fix startup process" — user mentioned but didn't specify; could be
+  systemd boot ordering, SDR claim race, or dashboard first-paint.
+  Needs clarification.
