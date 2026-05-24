@@ -2,7 +2,9 @@
 
 Polls gmrs.db and op25.db (READ-ONLY, sqlite ?mode=ro URI) every few seconds,
 runs new transcripts through the watchlist matcher, and publishes hits to
-MQTT (scanpi/alerts/<severity>/<source>) plus alerts.db for history.
+MQTT (scanpi/<source_host>/alerts/<severity>/<source>) plus alerts.db for
+history. The source-host prefix is applied by ``scanpi.mqtt_topics`` —
+see ``docs/federation.md`` for the federation design.
 
 Integration in app_v3.py:
     # 1. import

@@ -10,21 +10,34 @@ This guide shows how to wire ScanPi MQTT alerts to:
 ## Topic format
 
 ```
-scanpi/alerts/<severity>/<source>[/<suffix>]
+scanpi/<source_host>/alerts/<severity>/<source>[/<suffix>]
 
-severity = low | medium | high | critical
-source   = gmrs | op25
-suffix   = optional, set per rule via mqtt_topic_suffix
+source_host = publishing pi's hostname (e.g. scanpi1, scanpi2)
+severity    = low | medium | high | critical
+source      = gmrs | op25
+suffix      = optional, set per rule via mqtt_topic_suffix
 ```
 
-Wildcard subscriptions:
+The `<source_host>` segment carries federation provenance — every event
+now self-identifies which pi it came from (see `docs/federation.md`).
 
-| Subscribe to                  | Receive                           |
+Wildcard subscriptions (use `+` to match the host segment):
+
+| Subscribe to                      | Receive                           |
 |---|---|
-| `scanpi/alerts/#`             | every alert                       |
-| `scanpi/alerts/critical/#`    | only critical                     |
-| `scanpi/alerts/+/op25`        | all P25 alerts (any severity)     |
-| `scanpi/alerts/+/+/family`    | rules tagged `mqtt_topic_suffix: family` |
+| `scanpi/+/alerts/#`               | every alert from every pi         |
+| `scanpi/scanpi1/alerts/#`         | every alert from `scanpi1` only   |
+| `scanpi/+/alerts/critical/#`      | only critical, any pi             |
+| `scanpi/+/alerts/+/op25`          | all P25 alerts (any severity, any pi) |
+| `scanpi/+/alerts/+/+/family`      | rules tagged `mqtt_topic_suffix: family` |
+
+### Backwards-compat (transition shim)
+
+While `SCANPI_MQTT_LEGACY_TOPICS=1` is set (default on, one release cycle),
+every message is ALSO mirrored to the un-tagged `scanpi/alerts/...` topic
+so existing subscribers wired up before the source-tag refactor keep
+working. Once you've migrated subscribers to `scanpi/+/alerts/...`, unset
+the env var (`SCANPI_MQTT_LEGACY_TOPICS=0`) and the mirror stops.
 
 ## Payload (JSON)
 
@@ -106,7 +119,7 @@ def on_msg(client, userdata, msg):
 
 c = mqtt.Client(client_id="scanpi-ntfy-bridge")
 c.connect("localhost", 1883, 60)
-c.subscribe("scanpi/alerts/#")
+c.subscribe("scanpi/+/alerts/#")   # + matches the source-host segment
 c.on_message = on_msg
 c.loop_forever()
 ```
@@ -171,7 +184,7 @@ def on_msg(client, userdata, msg):
 
 c = mqtt.Client(client_id="scanpi-pushover-bridge")
 c.connect("localhost", 1883, 60)
-c.subscribe("scanpi/alerts/#")
+c.subscribe("scanpi/+/alerts/#")   # + matches the source-host segment
 c.on_message = on_msg
 c.loop_forever()
 ```
@@ -186,15 +199,15 @@ Add to `configuration.yaml`:
 mqtt:
   sensor:
     - name: "ScanPi Last Alert"
-      state_topic: "scanpi/alerts/+/+/#"
+      state_topic: "scanpi/+/alerts/+/+/#"
       value_template: "{{ value_json.severity }}"
-      json_attributes_topic: "scanpi/alerts/+/+/#"
+      json_attributes_topic: "scanpi/+/alerts/+/+/#"
 
 automation:
   - alias: "ScanPi: Critical alert"
     trigger:
       - platform: mqtt
-        topic: "scanpi/alerts/critical/#"
+        topic: "scanpi/+/alerts/critical/#"
     action:
       - service: notify.mobile_app_my_phone
         data:
@@ -208,7 +221,7 @@ automation:
   - alias: "ScanPi: High alert"
     trigger:
       - platform: mqtt
-        topic: "scanpi/alerts/high/#"
+        topic: "scanpi/+/alerts/high/#"
     action:
       - service: notify.mobile_app_my_phone
         data:
@@ -237,7 +250,7 @@ Profile config:
 ```
 Broker:   your-pi.local
 Port:     1883
-Topic:    scanpi/alerts/#
+Topic:    scanpi/+/alerts/#   # + matches the source-host segment
 QoS:      1
 Username: (blank if anonymous broker)
 ```
@@ -267,10 +280,11 @@ Tasker task on message:
 
 ## Test it
 
-Publish a synthetic alert from the Pi:
+Publish a synthetic alert from the Pi (replace `$(hostname)` if your shell
+doesn't expand it):
 
 ```bash
-mosquitto_pub -h localhost -t scanpi/alerts/critical/test \
+mosquitto_pub -h localhost -t "scanpi/$(hostname)/alerts/critical/test" \
   -m '{"ts":1730590000,"source":"test","severity":"critical","channel_or_tg":"TEST","transcript":"this is a test","matched_rules":["test"]}'
 ```
 

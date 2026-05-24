@@ -7,7 +7,9 @@ The tool polls `~/scanpi/gmrs.db` and `~/scanpi/op25.db` (read-only,
 watchlist regex set, and on a hit:
 
 1. Inserts an `alerts` row into `~/scanpi/alerts.db`
-2. Publishes `scanpi/alerts/<severity>/<source>` on MQTT
+2. Publishes `scanpi/<source_host>/alerts/<severity>/<source>` on MQTT
+   (the `<source_host>` segment is this pi's hostname — see
+   `src/scanpi/mqtt_topics.py` and `docs/federation.md`)
 
 Both are best-effort independent — if MQTT is down, the alert still
 lands in the DB and shows on the web UI; the publisher reconnects
@@ -61,7 +63,7 @@ rules:
     severity: critical                  # low | medium | high | critical
     categories: [police, emergency]
     enabled: true
-    mqtt_topic_suffix: ""               # optional: scanpi/alerts/<sev>/<src>/<suffix>
+    mqtt_topic_suffix: ""               # optional: scanpi/<host>/alerts/<sev>/<src>/<suffix>
 
   - name: code_3
     pattern: '\bcode\s*(?:3|three)\b'   # full regex (presence of regex chars triggers regex mode)
