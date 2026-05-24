@@ -107,19 +107,54 @@ DASHBOARD_BODY = """
 
   /* recent calls log — rows are clickable, no inline audio */
   #recent-log { max-height:440px; overflow-y:auto; }
-  .call-row { display:grid; grid-template-columns: 28px 70px 1fr 60px; gap:8px; padding:8px 6px; border-bottom:1px dashed var(--border); font-size:12px; align-items:center; cursor:pointer; transition:background 0.1s; }
+  .call-row { display:grid; grid-template-columns: 28px 70px 1fr 60px; gap:8px; padding:8px 6px 8px 12px; border-bottom:1px dashed var(--border); font-size:12px; align-items:center; cursor:pointer; transition:background 0.1s; border-left:6px solid transparent; }
   .call-row:hover { background:rgba(111,255,157,0.06); }
-  .call-row.playing { background:rgba(0,255,102,0.10); border-left:3px solid var(--green-glow); padding-left:3px; }
+  .call-row.playing { background:rgba(0,255,102,0.10); }
   .call-row .play-icon { color:var(--green-dim); font-size:13px; text-align:center; }
   .call-row.playing .play-icon { color:var(--green-glow); }
   .call-row .ts { color:var(--amber); font-variant-numeric:tabular-nums; font-family: "Consolas",monospace; }
   .call-row .label { color:var(--green); }
   .call-row .label .src { color:var(--green-dim); font-size:10px; text-transform:uppercase; letter-spacing:1px; margin-right:6px; }
   .call-row .dur { color:var(--green-dim); font-variant-numeric:tabular-nums; font-size:11px; text-align:right; }
-  .call-tx { color:var(--green); margin-top:2px; font-size:11px; padding-left:106px; font-style:italic; }
+  .call-tx { color:var(--green); margin-top:2px; font-size:11px; padding-left:112px; font-style:italic; }
   .call-tx.empty { color:var(--green-deep); }
   /* mute the row's tx preview on small screens */
   @media (max-width: 600px) { .call-tx { padding-left:8px; font-size:10px; } }
+
+  /* ── category color codes — like a real hardware scanner ───────── */
+  /* border-left + faint tint + tinted play-icon glyph per agency type */
+  .call-row.cat-police  { border-left-color:#ff4a4a; background:rgba(255,74,74,0.05); }
+  .call-row.cat-police .play-icon { color:#ff4a4a; }
+  .call-row.cat-fire    { border-left-color:#ff8c1a; background:rgba(255,140,26,0.05); }
+  .call-row.cat-fire .play-icon { color:#ff8c1a; }
+  .call-row.cat-ems     { border-left-color:#1db954; background:rgba(29,185,84,0.05); }
+  .call-row.cat-ems .play-icon { color:#1db954; }
+  .call-row.cat-utility { border-left-color:#b44aff; background:rgba(180,74,255,0.05); }
+  .call-row.cat-utility .play-icon { color:#b44aff; }
+  .call-row.cat-interop { border-left-color:#ffaa00; background:rgba(255,170,0,0.05); }
+  .call-row.cat-interop .play-icon { color:#ffaa00; }
+  .call-row.cat-other   { border-left-color:#3a3a3a; }
+  /* keep the "playing" tint on top — but don't lose the category color */
+  .call-row.playing.cat-police  { background:rgba(255,74,74,0.18); }
+  .call-row.playing.cat-fire    { background:rgba(255,140,26,0.18); }
+  .call-row.playing.cat-ems     { background:rgba(29,185,84,0.18); }
+  .call-row.playing.cat-utility { background:rgba(180,74,255,0.18); }
+  .call-row.playing.cat-interop { background:rgba(255,170,0,0.18); }
+  .call-row.playing.cat-other   { background:rgba(0,255,102,0.10); }
+
+  /* category legend — small clickable dots above the call list */
+  #cat-legend { display:flex; gap:10px; flex-wrap:wrap; margin:0 0 8px; font-size:10px; letter-spacing:1px; text-transform:uppercase; align-items:center; }
+  .cat-dot { display:inline-flex; align-items:center; gap:5px; cursor:pointer; color:var(--green-dim); padding:2px 6px; border:1px solid transparent; user-select:none; }
+  .cat-dot:hover { color:var(--green); }
+  .cat-dot .dot { width:9px; height:9px; border-radius:50%; box-shadow:inset 0 0 2px #000; }
+  .cat-dot.cat-police  .dot { background:#ff4a4a; }
+  .cat-dot.cat-fire    .dot { background:#ff8c1a; }
+  .cat-dot.cat-ems     .dot { background:#1db954; }
+  .cat-dot.cat-utility .dot { background:#b44aff; }
+  .cat-dot.cat-interop .dot { background:#ffaa00; }
+  /* active filter pill */
+  .cat-dot.active { color:var(--green-glow); border-color:var(--green-dim); background:rgba(0,255,102,0.06); }
+  #cat-legend .cat-hint { color:var(--green-deep); font-size:10px; margin-left:4px; }
 
   /* aircraft panel */
   #aircraft-list { font-family: "Consolas",monospace; font-size:12px; }
@@ -204,6 +239,14 @@ DASHBOARD_BODY = """
         <button class="filter-chip" data-mode="hold-tg" id="chip-hold-tg" disabled>HOLD TG</button>
         <button class="filter-chip" data-mode="hold-town" id="chip-hold-town" disabled>HOLD TOWN</button>
         <span style="color:var(--green-dim);font-size:10px;align-self:center;margin-left:6px" id="filter-hint">(click a call to enable HOLD)</span>
+      </div>
+      <div id="cat-legend">
+        <span class="cat-dot cat-police"  data-cat="police"><span class="dot"></span>Police</span>
+        <span class="cat-dot cat-fire"    data-cat="fire"><span class="dot"></span>Fire</span>
+        <span class="cat-dot cat-ems"     data-cat="ems"><span class="dot"></span>EMS</span>
+        <span class="cat-dot cat-utility" data-cat="utility"><span class="dot"></span>Utility</span>
+        <span class="cat-dot cat-interop" data-cat="interop"><span class="dot"></span>Interop</span>
+        <span class="cat-hint" id="cat-hint">(click a dot to filter)</span>
       </div>
       <div id="recent-log"><div class="ac-empty">Loading…</div></div>
     </div>
@@ -365,6 +408,7 @@ let _userScrolled = false;   // suppress auto-scroll while user is browsing
 let _filterMode = "scan";    // scan | hold-tg | hold-town
 let _filterAnchor = null;    // label being held (TG name or town prefix)
 let _userHasGestured = false; // set true once user has clicked play / a row — unlocks autoplay
+let _catFilters = new Set(); // optional set of category names to AND with focus filter
 
 // Rough "town" inference: first word of the TG name, lowercase.
 // "Groton Town PD" -> "groton", "Norwich Fire" -> "norwich", "CSP Troop D Dispatch" -> "csp".
@@ -374,11 +418,51 @@ function _townOf(label) {
   const m = String(label).trim().match(/^([A-Za-z]+)/);
   return m ? m[1].toLowerCase() : null;
 }
-function _passesFilter(it) {
+
+// Agency-type classifier — see research item #13. Maps a TG name to one of:
+//   "police" | "fire" | "ems" | "utility" | "interop" | "other"
+// Order matters: fire is checked before "engine" can be misread elsewhere, EMS
+// before utility because "ambulance" is unambiguous, interop is the catch-all
+// for TAC / patches before "other".
+function classifyCall(label) {
+  if (!label) return "other";
+  const s = String(label);
+  if (/\bPD\b|police|trooper|sheriff|csp|state pol/i.test(s)) return "police";
+  if (/\bfd\b|fire(?!work)|engine|truck|ladder|battalion/i.test(s)) return "fire";
+  if (/\bems\b|medic|ambulance|amb\b|hospital|cmed/i.test(s)) return "ems";
+  if (/\bdpw\b|utilities|highway|transit|bus|ConnDOT|public works/i.test(s)) return "utility";
+  if (/\biop\b|interop|tac|patch|hotline|coord|comm/i.test(s)) return "interop";
+  return "other";
+}
+
+function _passesFocusFilter(it) {
   if (_filterMode === "scan" || !_filterAnchor) return true;
   if (_filterMode === "hold-tg") return (it.label === _filterAnchor);
   if (_filterMode === "hold-town") return (_townOf(it.label) === _filterAnchor);
   return true;
+}
+function _passesCatFilter(it) {
+  // Empty set ⇒ no category filter active ⇒ everything passes.
+  if (_catFilters.size === 0) return true;
+  return _catFilters.has(classifyCall(it.label));
+}
+function _passesFilter(it) {
+  return _passesFocusFilter(it) && _passesCatFilter(it);
+}
+
+function _toggleCatFilter(cat) {
+  if (_catFilters.has(cat)) _catFilters.delete(cat);
+  else _catFilters.add(cat);
+  document.querySelectorAll("#cat-legend .cat-dot").forEach(d => {
+    d.classList.toggle("active", _catFilters.has(d.dataset.cat));
+  });
+  const hint = document.getElementById("cat-hint");
+  if (hint) {
+    hint.textContent = _catFilters.size === 0
+      ? "(click a dot to filter)"
+      : "filtering: " + Array.from(_catFilters).join(", ");
+  }
+  renderRecent();
 }
 function _setFilterMode(mode) {
   // mode: "scan" | "hold-tg" | "hold-town"
@@ -540,6 +624,15 @@ window.addEventListener("DOMContentLoaded", () => {
       _setFilterMode(chip.dataset.mode);
     });
   });
+  // Category legend dot handlers — clicking a dot toggles that category
+  // filter on/off. Multiple selected categories are OR'd internally but
+  // visually AND'd with the focus filter (HOLD-TG / HOLD-TOWN).
+  document.querySelectorAll("#cat-legend .cat-dot").forEach(dot => {
+    dot.addEventListener("click", () => {
+      _markUserGestured();
+      _toggleCatFilter(dot.dataset.cat);
+    });
+  });
   // Tap-to-listen overlay click → counts as gesture, then auto-plays latest
   const ov = document.getElementById("tune-overlay");
   if (ov) {
@@ -589,10 +682,11 @@ async function renderRecent(){
       const ts = new Date(it.ts*1000).toLocaleTimeString([], {hour12:false});
       const icon = it.has_clip ? "▶" : "·";
       const filterClass = _passesFilter(it) ? "" : " filtered-out";
+      const catClass = " cat-" + classifyCall(it.label);
       const tx = it.transcript
         ? `<div class="call-tx${filterClass}">"${it.transcript.replace(/</g,'&lt;')}"</div>`
         : `<div class="call-tx empty${filterClass}">(no transcript)</div>`;
-      return `<div class="call-row${filterClass}" data-id="${it.id}" data-tool="${it.tool}" data-key="${_itemKey(it)}">
+      return `<div class="call-row${filterClass}${catClass}" data-id="${it.id}" data-tool="${it.tool}" data-key="${_itemKey(it)}">
         <span class="play-icon">${icon}</span>
         <span class="ts">${ts}</span>
         <span class="label"><span class="src">${it.tool}</span>${it.label}</span>
