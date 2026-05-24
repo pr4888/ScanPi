@@ -318,6 +318,18 @@ evolving context. That keeps the wakeup prompt from drifting into a
 All three nodes pulled to master tip today; scanpi2 + scanpi1 use flat
 tarball deploys, NUC uses git pull at `/opt/ScanPi`.
 
+**Recent shipped (later 2026-05-24):**
+- **Manual peer seed in federation/discovery.py** — `[federation] peers
+  = ["host:port", ...]` in profile.toml lets nodes find each other
+  across LANs over Tailscale (mDNS is link-local). Re-resolves on
+  every prune cycle so peers never expire when manual-seeded.
+- **3-node federation mesh wired live**: scanpi ↔ NUC ↔ scanpi-1, all
+  visible in `/api/peers` on each node, all running the correlator.
+  Each node's profile.toml seeded with the other two as
+  Tailscale MagicDNS names.
+- **Tier 1 dashboard customize**: per-widget checkboxes + ↑↓ reorder
+  in hamburger drawer, layout persisted to localStorage.
+
 **Recent shipped (2026-05-24):**
 - Federation Tier 1 scaffolding (mDNS discovery, mosquitto bridge
   auto-config, source-tagged MQTT topics)
@@ -377,6 +389,29 @@ tarball deploys, NUC uses git pull at `/opt/ScanPi`.
   picker for the higher-SNR audio, (c) "for you" sort option when
   NUC's relevance scores are flowing. All gracefully degrades when
   NUC is unreachable (pi falls back to local-only). ~2-3 day chunk.
+- **Unified geo map with all event kinds** (user 2026-05-24) — currently
+  Geo Map only shows transcript-extracted street/town pins. Should also
+  render: ADS-B aircraft positions (from `/api/aircraft`), per-call
+  pinpoint where the transcript geo-extractor found a location,
+  alert hits (red marker for shots-fired/MVA/etc), future meshtastic
+  node positions, future RTL_433 fixed-device locations. Pattern:
+  every producer publishes `scanpi/<host>/geo/event` with `{lat,lon,
+  label,kind,ttl_s,icon_color}`; geo tool subscribes and renders all
+  kinds with color-coded markers. Same federation pattern — peer nodes'
+  geo events show on every pi's map.
+
+- **Enable mosquitto inter-broker bridges** — federation peers are now
+  visible in `/api/peers` and the correlator subscribes locally, but
+  each node's broker is still localhost-only so events don't actually
+  flow between peers. Need to: (1) rebind each pi's mosquitto from
+  `127.0.0.1` to a routable interface (Tailscale interface preferred
+  over wlan0/eth0 for cross-LAN reach), (2) wire `federation/bridge.py`
+  to write `/etc/mosquitto/conf.d/peer-<host>.conf` from the peer list
+  it sees from discovery, (3) reload mosquitto. The `bridge.py` module
+  already exists from earlier — needs activation by env flag
+  `SCANPI_AUTO_REBIND_MOSQUITTO=1` plus a one-time mosquitto config
+  edit. ~half-day to land safely.
+
 - **NUC as transcription upgrader** — pattern for any pi to publish
   `scanpi/<pi>/op25/needs_transcript/<call_id>` (with audio URL); NUC
   subscribes, fetches the audio, runs whisper-small, publishes
