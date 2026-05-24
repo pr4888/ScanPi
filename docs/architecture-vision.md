@@ -445,10 +445,27 @@ Half the fleet's SDRs sit unused. Plan below.
 ✅ scanpi.local URL restored
 ✅ socket bug fixed everywhere
 ✅ Tailscale labels clean (scanpi1, scanpi2, nuc)
-🟡 NUC USRP B200-mini — still idle (needs scanpi USRP tool, not built)
-🟡 NUC 2nd NESDR — still idle (could host another OP25 system)
-🟡 ADS-B aircraft as PINS on Geo Map (currently in Skies widget list + new
-   federation aggregator; geo tool's Leaflet map doesn't render aircraft yet)
+~~🟡 NUC USRP B200-mini — still idle~~ → CORRECTED: USRP B200-mini was
+   actually OP25's SDR all along (clmrn_cfg.json: `"args": "uhd,serial=
+   31FD9D0"`). Earlier survey was wrong — `lsusb` showed it on bus
+   003/018 with no claimant in `lsof`, but multi_rx.py opens it via UHD
+   library. Active. Not idle.
+✅ NUC NESDR #1 (SN 00000001) lit — dump1090-fa systemd service
+   `dump1090.service` reads it, writes /run/readsb/aircraft.json, feeds
+   /api/aircraft and the federation aggregator. Required killing stuck
+   `rtl_test` processes from earlier health-check loops that wedged
+   `usb_claim_interface error -6`. ScanPi-v3 health monitor should
+   gracefully handle device-busy without leaving zombies — file as bug.
+✅ NUC NESDR #2 (SN 33882167) — GMRS tool's reserved SDR (per env var
+   SCANPI_GMRS_SDR=numchan=1 rtl=33882167). GMRS tool currently
+   "stopped" — could activate to use it. Or repurpose for another P25
+   system. Either way, no longer "unknown idle."
+✅ ADS-B aircraft as PINS on Geo Map (commit `7637a7e`) — geo page
+   subscribes to /api/federation/aircraft every 6s, renders cross-node
+   aircraft as rotated triangle markers color-coded by source node
+   (cyan/orange/violet/green). Click for callsign + altitude + speed +
+   heading + "via <peer>" attribution. Tested: NUC sees its 5 +
+   scanpi2's 1; all visible as pins on all 3 nodes' maps.
 🟡 ysone RFCAT spam on scanpi1+scanpi2 (no hardware there — needs gating)
 🟡 NUC federation bridge auto-mgmt warns 10s (needs profile knob)
 🟡 mosquitto reload from app fails (needs polkit/sudoers rule for app user)
