@@ -341,6 +341,22 @@ DASHBOARD_BODY = """
       <h3>System</h3>
       <div style="font-size:11px;color:var(--green-dim);line-height:1.7" id="sys-info">Loading…</div>
     </div>
+
+    <div class="scanner-panel widget widget-hidden" style="margin-top:14px" data-widget="mesh-overview" id="mesh-panel">
+      <h3>Family Mesh
+        <span style="float:right;color:var(--amber-dim);font-weight:normal;font-size:10px;letter-spacing:1px" id="mesh-meta">—</span>
+      </h3>
+      <div id="mesh-peers" style="display:grid;grid-template-columns:1fr;gap:6px;margin-bottom:8px"></div>
+      <div style="font-size:10px;color:var(--amber-dim);letter-spacing:1px;text-transform:uppercase;margin:6px 0 3px">Cross-site activity</div>
+      <div id="mesh-cross" style="font-size:11px;color:var(--green-dim);line-height:1.5">—</div>
+      <div style="font-size:10px;color:var(--amber-dim);letter-spacing:1px;text-transform:uppercase;margin:8px 0 3px">Future pillars</div>
+      <div style="font-size:10px;color:var(--green-dim);opacity:0.55;line-height:1.7">
+        <span title="LoRa mesh — when hardware added">○ Meshtastic</span> ·
+        <span title="Packet radio 144.39">○ APRS</span> ·
+        <span title="NOAA emergency alerts">○ NOAA SAME</span> ·
+        <span title="Multi-node direction finding">○ TDoA geolocate</span>
+      </div>
+    </div>
   </div>
 </section>
 
@@ -1451,17 +1467,28 @@ async function renderBursts(){
 // own layout. Server-side sync deferred — Tier 1 per docs/architecture-vision.md.
 const _LAYOUT_KEY = "scanpi.dashboard.layout.v1";
 const _WIDGET_META = {
-  "now-receiving": { label: "Now Receiving", col: "left" },
-  "now-playing":   { label: "Now Playing",   col: "left" },
-  "recent-calls":  { label: "Recent calls",  col: "left" },
-  "skies":         { label: "Skies (ADS-B)", col: "right" },
-  "bursts":        { label: "Bursts",        col: "right" },
-  "system":        { label: "System",        col: "right" },
+  "now-receiving": { label: "Now Receiving",   col: "left" },
+  "now-playing":   { label: "Now Playing",     col: "left" },
+  "recent-calls":  { label: "Recent calls",    col: "left" },
+  "skies":         { label: "Skies (ADS-B)",   col: "right" },
+  "bursts":        { label: "Bursts",          col: "right" },
+  "system":        { label: "System",          col: "right" },
+  "mesh-overview": { label: "Family Mesh",     col: "right", defaultHidden: true },
 };
-const _WIDGET_DEFAULT_ORDER = ["now-receiving", "now-playing", "recent-calls", "skies", "bursts", "system"];
+const _WIDGET_DEFAULT_ORDER = ["now-receiving", "now-playing", "recent-calls", "skies", "bursts", "system", "mesh-overview"];
 
 function _loadLayout() {
-  try { return JSON.parse(localStorage.getItem(_LAYOUT_KEY) || "{}") || {}; }
+  try {
+    const raw = JSON.parse(localStorage.getItem(_LAYOUT_KEY) || "{}") || {};
+    // First-time load: seed hidden[] with widgets marked defaultHidden so dad's
+    // dashboard stays familiar — opt-in widgets are off by default.
+    if (!raw.hidden && !raw.order) {
+      raw.hidden = Object.entries(_WIDGET_META)
+        .filter(([_, m]) => m.defaultHidden)
+        .map(([id]) => id);
+    }
+    return raw;
+  }
   catch(e) { return {}; }
 }
 function _saveLayout(l) {
@@ -1556,7 +1583,55 @@ window.addEventListener("DOMContentLoaded", () => {
   _applyLayout();
 });
 
-renderTools(); renderScanner(); renderRecent(); renderSkies(); renderBursts();
+// Family Mesh widget — renders peer status + cross-site activity. Skipped
+// entirely when widget is hidden (dad opts in via hamburger checkmark).
+async function renderMesh() {
+  const panel = document.getElementById("mesh-panel");
+  if (!panel || panel.classList.contains("widget-hidden")) return;
+  const peersEl = document.getElementById("mesh-peers");
+  const crossEl = document.getElementById("mesh-cross");
+  const metaEl  = document.getElementById("mesh-meta");
+  if (!peersEl || !crossEl) return;
+  let peers = []; let canon = []; let selfHost = "?";
+  try {
+    const p = await fetch("/api/peers").then(r=>r.json());
+    peers = p.peers || [];
+  } catch(e) { peersEl.innerHTML = '<div style="color:var(--amber)">peers api unreachable</div>'; return; }
+  try {
+    const h = await fetch("/api/health").then(r=>r.json());
+    selfHost = h.host || "?";
+  } catch(e) {}
+  try {
+    const c = await fetch("/api/federation/canonical_calls?since_s=3600").then(r=>r.json());
+    canon = c.calls || c || [];
+  } catch(e) {}
+  const now = Date.now()/1000;
+  // Build self row + peer rows.
+  const rows = [];
+  rows.push({host: selfHost, ip: "local", port: location.port||"80", last_seen: now, self: true});
+  peers.forEach(p => rows.push(Object.assign({}, p, {self:false})));
+  peersEl.innerHTML = rows.map(p => {
+    const age = now - (p.last_seen||0);
+    const online = p.self || age < 60;
+    const color = online ? "var(--green)" : "var(--amber)";
+    const dot = online ? "●" : "○";
+    const ageLabel = p.self ? "this device" : (age < 60 ? "online" : `last seen ${fmtAgo(p.last_seen)}`);
+    return `<div style="display:flex;justify-content:space-between;align-items:center;padding:5px 8px;border:1px solid var(--border);border-radius:3px">
+      <span style="font-size:11px"><span style="color:${color};font-size:14px;margin-right:5px">${dot}</span><span style="color:var(--green)">${p.host||"?"}</span> ${p.self?'<span style="color:var(--amber-dim);font-size:9px;margin-left:4px">YOU</span>':''}</span>
+      <span style="font-size:10px;color:var(--green-dim)">${ageLabel}</span>
+    </div>`;
+  }).join("");
+  // Cross-site rollup.
+  const multi = (Array.isArray(canon) ? canon : []).filter(c => (c.capturing_nodes||c.peer_count||0) > 1);
+  if (multi.length) {
+    crossEl.innerHTML = `<span style="color:var(--green)">${multi.length}</span> calls heard by 2+ nodes in last hour`;
+  } else {
+    crossEl.innerHTML = '<span style="color:var(--green-dim)">no cross-site captures in last hour</span>';
+  }
+  if (metaEl) metaEl.textContent = `${rows.length} node${rows.length===1?'':'s'}`;
+}
+
+renderTools(); renderScanner(); renderRecent(); renderSkies(); renderBursts(); renderMesh();
 // Refresh intervals — keep these MILD. Faster intervals cause visible
 // page churn ("the site keeps refreshing itself"). The persistent player
 // at the top is the only thing that absolutely must stay responsive, and
@@ -1566,6 +1641,7 @@ setInterval(renderScanner, 5000);   // status LEDs + frequency display
 setInterval(renderRecent, 10000);   // call list (rebuilds full log)
 setInterval(renderSkies, 8000);     // ADS-B aircraft list
 setInterval(renderBursts, 15000);   // burst panel (anomaly detector)
+setInterval(renderMesh, 20000);     // family mesh peer + cross-site rollup
 setInterval(renderTools, 30000);    // hamburger drawer (only visible when open)
 </script>
 <script>
