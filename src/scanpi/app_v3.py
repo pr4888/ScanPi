@@ -228,18 +228,31 @@ DASHBOARD_BODY = """
   #tools-drawer .card a.inline { color:var(--green); font-size:11px; text-decoration:none; }
   #tools-drawer .card a.inline:hover { color:var(--green-glow); }
   #tools-drawer .card button { font-size:10px; padding:3px 8px; background:transparent; border:1px solid var(--border); color:var(--green); cursor:pointer; margin-top:6px; }
+  /* Customize dashboard section in drawer */
+  #customize-list .cust-row { display:grid; grid-template-columns: 22px 1fr 22px 22px; gap:6px; align-items:center; padding:4px 0; border-bottom:1px dashed var(--border); font-size:12px; }
+  #customize-list .cust-row.dim { opacity:0.45; }
+  #customize-list .cust-row input[type="checkbox"] { accent-color: var(--green); cursor:pointer; }
+  #customize-list .cust-row .name { color:var(--green); font-size:11px; }
+  #customize-list .cust-row .arrow { background:transparent; border:1px solid var(--border); color:var(--green); cursor:pointer; padding:0; font-size:10px; line-height:18px; text-align:center; }
+  #customize-list .cust-row .arrow:hover { color:var(--green-glow); border-color:var(--green-glow); }
+  #customize-list .cust-row .arrow:disabled { opacity:0.25; cursor:not-allowed; }
+  /* Widget hidden state */
+  .widget.widget-hidden { display:none !important; }
 </style>
 
 <button id="ham-btn" onclick="toggleDrawer()" title="Tools">☰</button>
 <aside id="tools-drawer">
-  <h3>Tools / receivers</h3>
+  <h3>Customize dashboard</h3>
+  <div id="customize-list">Loading…</div>
+  <button id="customize-reset" style="font-size:10px;padding:3px 8px;background:transparent;border:1px solid var(--border);color:var(--amber);cursor:pointer;margin-top:8px;letter-spacing:1px">RESET TO DEFAULT</button>
+  <h3 style="margin-top:18px">Tools / receivers</h3>
   <div id="tools-grid">Loading…</div>
 </aside>
 
 <section id="scanner-wrap">
   <!-- Left column: live readout + recent calls -->
-  <div>
-    <div class="scanner-panel">
+  <div data-widget-column="left">
+    <div class="scanner-panel widget" data-widget="now-receiving">
       <h3>Now Receiving</h3>
       <div class="led-display">
         <div class="led-freq idle" id="led-freq">———.————</div>
@@ -256,7 +269,7 @@ DASHBOARD_BODY = """
       <div style="font-size:11px;color:var(--green-dim);text-align:right" id="scanner-stats">— / — calls today · — TGs</div>
     </div>
 
-    <div class="scanner-panel" style="margin-top:14px;position:relative" id="player-panel">
+    <div class="scanner-panel widget" style="margin-top:14px;position:relative" id="player-panel" data-widget="now-playing">
       <div id="tune-overlay" style="display:none;position:absolute;inset:0;background:rgba(6,10,7,0.93);z-index:5;align-items:center;justify-content:center;flex-direction:column;cursor:pointer;border:1px solid var(--green-glow)">
         <div style="font-size:48px;color:var(--green-glow);text-shadow:0 0 12px var(--green-glow);margin-bottom:8px">▶</div>
         <div style="color:var(--green-glow);font-size:14px;letter-spacing:3px;text-transform:uppercase">Tap to listen</div>
@@ -288,7 +301,7 @@ DASHBOARD_BODY = """
       </div>
     </div>
 
-    <div class="scanner-panel" style="margin-top:14px">
+    <div class="scanner-panel widget" style="margin-top:14px" data-widget="recent-calls">
       <h3>Recent calls <span id="feed-count" style="float:right;color:var(--amber);font-weight:normal;letter-spacing:1px"></span></h3>
       <div id="filter-bar" style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 10px;font-size:11px">
         <button class="filter-chip active" data-mode="scan">SCAN ALL</button>
@@ -309,20 +322,20 @@ DASHBOARD_BODY = """
   </div>
 
   <!-- Right column: skies + bursts + simple system info -->
-  <div>
-    <div class="scanner-panel">
+  <div data-widget-column="right">
+    <div class="scanner-panel widget" data-widget="skies">
       <h3>Skies <span style="float:right;color:var(--green-dim);font-weight:normal" id="ac-count">— aircraft</span></h3>
       <div id="aircraft-list"><div class="ac-empty">Loading…</div></div>
     </div>
 
-    <div class="scanner-panel" style="margin-top:14px" id="bursts-panel">
+    <div class="scanner-panel widget" style="margin-top:14px" id="bursts-panel" data-widget="bursts">
       <h3>Bursts (last hour)
         <span style="float:right;color:var(--amber-dim);font-weight:normal;font-size:10px;letter-spacing:1px" id="bursts-meta">—</span>
       </h3>
       <div id="bursts-list" style="font-size:11px;color:var(--green-dim);line-height:1.5">Loading…</div>
     </div>
 
-    <div class="scanner-panel" style="margin-top:14px">
+    <div class="scanner-panel widget" style="margin-top:14px" data-widget="system">
       <h3>System</h3>
       <div style="font-size:11px;color:var(--green-dim);line-height:1.7" id="sys-info">Loading…</div>
     </div>
@@ -1377,6 +1390,116 @@ async function renderBursts(){
     meta.textContent = "—";
   }
 }
+
+// ── Dashboard customize: per-widget show/hide + reorder within column ──
+// State lives in localStorage so each device (phone, tablet, PC) has its
+// own layout. Server-side sync deferred — Tier 1 per docs/architecture-vision.md.
+const _LAYOUT_KEY = "scanpi.dashboard.layout.v1";
+const _WIDGET_META = {
+  "now-receiving": { label: "Now Receiving", col: "left" },
+  "now-playing":   { label: "Now Playing",   col: "left" },
+  "recent-calls":  { label: "Recent calls",  col: "left" },
+  "skies":         { label: "Skies (ADS-B)", col: "right" },
+  "bursts":        { label: "Bursts",        col: "right" },
+  "system":        { label: "System",        col: "right" },
+};
+const _WIDGET_DEFAULT_ORDER = ["now-receiving", "now-playing", "recent-calls", "skies", "bursts", "system"];
+
+function _loadLayout() {
+  try { return JSON.parse(localStorage.getItem(_LAYOUT_KEY) || "{}") || {}; }
+  catch(e) { return {}; }
+}
+function _saveLayout(l) {
+  try { localStorage.setItem(_LAYOUT_KEY, JSON.stringify(l)); } catch(e) {}
+}
+function _applyLayout() {
+  const l = _loadLayout();
+  const hidden = new Set(l.hidden || []);
+  const order = l.order || _WIDGET_DEFAULT_ORDER;
+  // Show/hide
+  document.querySelectorAll(".widget[data-widget]").forEach(el => {
+    el.classList.toggle("widget-hidden", hidden.has(el.dataset.widget));
+  });
+  // Reorder within each column (only sibling-rearrangement, not cross-column)
+  ["left", "right"].forEach(col => {
+    const colEl = document.querySelector(`[data-widget-column="${col}"]`);
+    if (!colEl) return;
+    const widgetIds = order.filter(id => _WIDGET_META[id]?.col === col);
+    widgetIds.forEach(id => {
+      const el = colEl.querySelector(`[data-widget="${id}"]`);
+      if (el && el.parentElement === colEl) colEl.appendChild(el);
+    });
+  });
+  _renderCustomize();
+}
+function _toggleWidget(id) {
+  const l = _loadLayout();
+  const hidden = new Set(l.hidden || []);
+  if (hidden.has(id)) hidden.delete(id); else hidden.add(id);
+  l.hidden = Array.from(hidden);
+  _saveLayout(l); _applyLayout();
+}
+function _moveWidget(id, dir) {
+  // dir = -1 (up) or +1 (down). Only swaps within same column.
+  const l = _loadLayout();
+  const order = (l.order || _WIDGET_DEFAULT_ORDER).slice();
+  const col = _WIDGET_META[id]?.col;
+  if (!col) return;
+  const sameCol = order.filter(x => _WIDGET_META[x]?.col === col);
+  const localIdx = sameCol.indexOf(id);
+  const swap = sameCol[localIdx + dir];
+  if (!swap) return;
+  // Swap in the full order array
+  const i = order.indexOf(id), j = order.indexOf(swap);
+  order[i] = swap; order[j] = id;
+  l.order = order;
+  _saveLayout(l); _applyLayout();
+}
+function _resetLayout() {
+  try { localStorage.removeItem(_LAYOUT_KEY); } catch(e) {}
+  _applyLayout();
+}
+function _renderCustomize() {
+  const list = document.getElementById("customize-list");
+  if (!list) return;
+  const l = _loadLayout();
+  const hidden = new Set(l.hidden || []);
+  const order = l.order || _WIDGET_DEFAULT_ORDER;
+  list.innerHTML = "";
+  ["left", "right"].forEach(col => {
+    const header = document.createElement("div");
+    header.style.cssText = "color:var(--amber-dim);font-size:9px;letter-spacing:2px;text-transform:uppercase;margin:6px 0 2px";
+    header.textContent = col + " column";
+    list.appendChild(header);
+    const ids = order.filter(id => _WIDGET_META[id]?.col === col);
+    ids.forEach((id, idx) => {
+      const meta = _WIDGET_META[id];
+      const isHidden = hidden.has(id);
+      const row = document.createElement("div");
+      row.className = "cust-row" + (isHidden ? " dim" : "");
+      const cb = document.createElement("input");
+      cb.type = "checkbox"; cb.checked = !isHidden;
+      cb.addEventListener("change", () => _toggleWidget(id));
+      const name = document.createElement("span");
+      name.className = "name"; name.textContent = meta.label;
+      const up = document.createElement("button");
+      up.className = "arrow"; up.textContent = "↑"; up.disabled = (idx === 0);
+      up.addEventListener("click", () => _moveWidget(id, -1));
+      const dn = document.createElement("button");
+      dn.className = "arrow"; dn.textContent = "↓"; dn.disabled = (idx === ids.length - 1);
+      dn.addEventListener("click", () => _moveWidget(id, +1));
+      row.appendChild(cb); row.appendChild(name); row.appendChild(up); row.appendChild(dn);
+      list.appendChild(row);
+    });
+  });
+}
+
+// Wire up reset button + initial apply
+window.addEventListener("DOMContentLoaded", () => {
+  const reset = document.getElementById("customize-reset");
+  if (reset) reset.addEventListener("click", () => { if (confirm("Reset dashboard layout to default?")) _resetLayout(); });
+  _applyLayout();
+});
 
 renderTools(); renderScanner(); renderRecent(); renderSkies(); renderBursts();
 // Refresh intervals — keep these MILD. Faster intervals cause visible
