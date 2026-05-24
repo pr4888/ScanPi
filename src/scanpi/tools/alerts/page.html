@@ -236,15 +236,20 @@ pre.code {
 
     <div class="panel" style="padding:10px;margin-bottom:12px">
       <h2 style="margin:0 0 6px">Topic format</h2>
-      <pre class="code">scanpi/alerts/&lt;severity&gt;/&lt;source&gt;[/&lt;suffix&gt;]
+      <pre class="code">scanpi/&lt;source_host&gt;/alerts/&lt;severity&gt;/&lt;source&gt;[/&lt;suffix&gt;]
 
-severity = low | medium | high | critical
-source   = gmrs | op25
+source_host = the publishing pi's hostname (e.g. scanpi1, scanpi2)
+severity    = low | medium | high | critical
+source      = gmrs | op25
 
 Wildcard examples:
-  scanpi/alerts/#                # everything
-  scanpi/alerts/critical/#       # only critical
-  scanpi/alerts/+/op25           # all P25 alerts</pre>
+  scanpi/+/alerts/#                # everything from every pi
+  scanpi/+/alerts/critical/#       # critical from any pi
+  scanpi/+/alerts/+/op25           # all P25 alerts from any pi
+  scanpi/scanpi1/alerts/#          # only scanpi1's alerts
+
+NOTE: while SCANPI_MQTT_LEGACY_TOPICS=1 (default) each alert is also
+mirrored to the un-tagged scanpi/alerts/... topic for one release cycle.</pre>
       <p style="font-size:11px;color:var(--green-dim);margin:6px 0 0">
         Payload is JSON: <code>{ts, source, channel_or_tg, transcript, matched_rules,
         audio_url, severity, hits[]}</code>
@@ -282,7 +287,7 @@ def on_msg(c, u, m):
 
 c = mqtt.Client()
 c.connect("localhost", 1883, 60)
-c.subscribe("scanpi/alerts/#"); c.on_message = on_msg
+c.subscribe("scanpi/+/alerts/#"); c.on_message = on_msg  # + matches the source-host segment
 c.loop_forever()</pre>
     </div>
 
@@ -309,7 +314,7 @@ def on_msg(c, u, m):
     urllib.request.urlopen("https://api.pushover.net/1/messages.json", data=data)
 
 c = mqtt.Client(); c.connect("localhost", 1883, 60)
-c.subscribe("scanpi/alerts/#"); c.on_message = on_msg
+c.subscribe("scanpi/+/alerts/#"); c.on_message = on_msg  # + matches the source-host segment
 c.loop_forever()</pre>
     </div>
 
@@ -319,15 +324,15 @@ c.loop_forever()</pre>
       <pre class="code">mqtt:
   sensor:
     - name: "ScanPi Alert"
-      state_topic: "scanpi/alerts/+/+/#"
+      state_topic: "scanpi/+/alerts/+/+/#"
       value_template: "{{ value_json.severity }}"
-      json_attributes_topic: "scanpi/alerts/+/+/#"
+      json_attributes_topic: "scanpi/+/alerts/+/+/#"
 
 automation:
   - alias: "ScanPi critical alert"
     trigger:
       - platform: mqtt
-        topic: "scanpi/alerts/critical/#"
+        topic: "scanpi/+/alerts/critical/#"
     action:
       - service: notify.mobile_app_my_phone
         data:
@@ -343,7 +348,7 @@ automation:
       <h3>Tasker (Android) — MQTT plugin</h3>
       <p>Use the "MQTT Client" plugin from Play Store. Configure:</p>
       <pre class="code">Broker:    your-pi.local:1883
-Topic:     scanpi/alerts/#
+Topic:     scanpi/+/alerts/#   # + matches the source-host segment
 QoS:       1
 On message Tasker task:
   1. Variable Set %sev TO %mqtt_payload (parse JSON: $.severity)
@@ -459,7 +464,7 @@ function renderRule(r) {
           ${r.enabled ? "" : '<span style="color:var(--green-deep);font-size:10px;text-transform:uppercase;letter-spacing:1px">disabled</span>'}
         </div>
         <div class="rpattern">${fmt.esc(r.pattern)}</div>
-        <div class="rcats" style="margin-top:4px">${cats}${r.mqtt_topic_suffix ? ` &middot; topic: scanpi/alerts/.../${fmt.esc(r.mqtt_topic_suffix)}` : ""}</div>
+        <div class="rcats" style="margin-top:4px">${cats}${r.mqtt_topic_suffix ? ` &middot; topic: scanpi/&lt;host&gt;/alerts/.../${fmt.esc(r.mqtt_topic_suffix)}` : ""}</div>
       </div>
       <div class="ractions">
         <button onclick='editRule(${JSON.stringify(r)})'>edit</button>

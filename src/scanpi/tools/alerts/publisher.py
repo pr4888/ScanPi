@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from typing import Optional
 from urllib.parse import urlparse
 
+from ...mqtt_topics import publish as mqtt_publish
+
 log = logging.getLogger(__name__)
 
 try:
@@ -29,7 +31,9 @@ except ImportError:  # pragma: no cover
 
 DEFAULT_URL = "mqtt://localhost:1883"
 RETRY_INTERVAL_S = 30.0
-TOPIC_ROOT = "scanpi/alerts"
+# Topic *suffix* root — the source-tag prefix (``scanpi/<host>/``) is
+# added by ``scanpi.mqtt_topics.publish``.
+TOPIC_SUFFIX_ROOT = "alerts"
 
 
 @dataclass
@@ -49,8 +53,12 @@ class MQTTConfig:
         return host, port, u.username, u.password
 
 
-def _topic_for(severity: str, source: str, suffix: str | None = None) -> str:
-    base = f"{TOPIC_ROOT}/{severity.lower()}/{source.lower()}"
+def _topic_suffix_for(severity: str, source: str, suffix: str | None = None) -> str:
+    """Build the *suffix* part of the topic (everything after ``scanpi/<host>/``).
+
+    The source-host prefix is applied by ``scanpi.mqtt_topics.publish``.
+    """
+    base = f"{TOPIC_SUFFIX_ROOT}/{severity.lower()}/{source.lower()}"
     if suffix:
         return f"{base}/{suffix.strip('/')}"
     return base
@@ -204,10 +212,13 @@ class MQTTPublisher:
             return False
         severity = str(payload.get("severity", "low"))
         source = str(payload.get("source", "scanpi"))
-        topic = _topic_for(severity, source, topic_suffix)
+        topic_suffix_path = _topic_suffix_for(severity, source, topic_suffix)
         try:
             body = json.dumps(payload, ensure_ascii=False, default=str)
-            res = client.publish(topic, body, qos=1, retain=False)
+            # Source-tagged publish (federation provenance) + legacy
+            # un-tagged mirror — see scanpi.mqtt_topics for details.
+            res = mqtt_publish(client, topic_suffix_path, body,
+                               qos=1, retain=False)
             # paho.MQTTMessageInfo.rc — 0 == success.
             ok = getattr(res, "rc", 0) == 0
             if not ok:
