@@ -81,6 +81,13 @@ _DEFAULTS: dict[str, Any] = {
         "serve_https": True,
         "funnel": False,                    # OPT-IN — needs auth in front
     },
+    "federation": {
+        # Empty audio_url_base means "auto-derive from socket.gethostname()
+        # + web_port" at publish time. Override to a LAN IP / Tailscale name
+        # if the bare hostname doesn't resolve on peers.
+        "audio_url_base": "",
+        "web_port": 8080,
+    },
 }
 
 

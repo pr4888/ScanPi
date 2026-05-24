@@ -61,6 +61,15 @@ anomaly_detection = false           # OPT-IN — autoencoder on FFTs
 serve_https = true          # `tailscale serve --bg --https=443 :8080`
 funnel = false              # OPT-IN — public exposure. Wire up auth first.
 
+[federation]
+# Cross-node P25 correlator audio URLs MUST be peer-reachable — not
+# localhost. Empty (default) means auto-derive `http://<hostname>:<web_port>`
+# from socket.gethostname(); override to a LAN IP or Tailscale MagicDNS name
+# if your hostname doesn't resolve on peers (e.g. `http://scanpi1.local:8080`
+# or `http://scanpi1.tail-abc.ts.net:8080`).
+audio_url_base = ""
+web_port = 8080
+
 [web]
 host = "0.0.0.0"
 port = 8080
