@@ -1592,7 +1592,7 @@ async function renderMesh() {
   const crossEl = document.getElementById("mesh-cross");
   const metaEl  = document.getElementById("mesh-meta");
   if (!peersEl || !crossEl) return;
-  let peers = []; let canon = []; let selfHost = "?";
+  let peers = []; let canon = []; let selfHost = "?"; let acByHost = {};
   try {
     const p = await fetch("/api/peers").then(r=>r.json());
     peers = p.peers || [];
@@ -1603,12 +1603,16 @@ async function renderMesh() {
   } catch(e) {}
   try {
     const c = await fetch("/api/federation/canonical_calls?since_s=3600").then(r=>r.json());
-    canon = c.calls || c || [];
+    canon = c.canonical_calls || c.calls || [];
+  } catch(e) {}
+  try {
+    const fa = await fetch("/api/federation/aircraft").then(r=>r.json());
+    Object.entries(fa.nodes || {}).forEach(([h, v]) => { acByHost[h] = v.count || 0; });
   } catch(e) {}
   const now = Date.now()/1000;
   // Build self row + peer rows.
   const rows = [];
-  rows.push({host: selfHost, ip: "local", port: location.port||"80", last_seen: now, self: true});
+  rows.push({host: selfHost, ip: "local", port: location.port||"80", last_seen: now, self: true, dashboard_url: "/"});
   peers.forEach(p => rows.push(Object.assign({}, p, {self:false})));
   peersEl.innerHTML = rows.map(p => {
     const age = now - (p.last_seen||0);
@@ -1616,9 +1620,12 @@ async function renderMesh() {
     const color = online ? "var(--green)" : "var(--amber)";
     const dot = online ? "●" : "○";
     const ageLabel = p.self ? "this device" : (age < 60 ? "online" : `last seen ${fmtAgo(p.last_seen)}`);
+    const ac = acByHost[p.host];
+    const acBadge = ac && ac > 0 ? `<span style="color:var(--green-dim);font-size:9px;margin-left:6px">✈ ${ac}</span>` : '';
+    const link = p.dashboard_url ? `<a href="${p.dashboard_url}" target="_blank" style="color:var(--green);text-decoration:none;font-size:10px;border:1px solid var(--border);padding:2px 6px;border-radius:2px;margin-left:6px" title="Open ${p.host} dashboard">Open →</a>` : '';
     return `<div style="display:flex;justify-content:space-between;align-items:center;padding:5px 8px;border:1px solid var(--border);border-radius:3px">
-      <span style="font-size:11px"><span style="color:${color};font-size:14px;margin-right:5px">${dot}</span><span style="color:var(--green)">${p.host||"?"}</span> ${p.self?'<span style="color:var(--amber-dim);font-size:9px;margin-left:4px">YOU</span>':''}</span>
-      <span style="font-size:10px;color:var(--green-dim)">${ageLabel}</span>
+      <span style="font-size:11px"><span style="color:${color};font-size:14px;margin-right:5px">${dot}</span><span style="color:var(--green)">${p.host||"?"}</span>${acBadge} ${p.self?'<span style="color:var(--amber-dim);font-size:9px;margin-left:4px">YOU</span>':''}</span>
+      <span style="display:flex;align-items:center"><span style="font-size:10px;color:var(--green-dim)">${ageLabel}</span>${link}</span>
     </div>`;
   }).join("");
   // Cross-site rollup.
@@ -2016,6 +2023,53 @@ def create_app(registry: ToolRegistry, coordinator: SdrCoordinator) -> FastAPI:
             "since_s": since_s,
             "stats": c.stats(),
         }
+
+    @app.get("/api/federation/aircraft")
+    def federation_aircraft():
+        """Aggregate ADS-B aircraft across self + all federation peers.
+
+        Fetches each peer's /api/aircraft over Tailscale and merges. Used by
+        the NUC fleet manager view so a user can see all family ADS-B coverage
+        in one place. Best-effort: a slow/down peer becomes an empty entry,
+        the response never 5xxs.
+        """
+        import socket as _socket
+        import urllib.request as _ur
+        import urllib.error as _ue
+        import json as _json
+        self_host = _socket.gethostname().split(".", 1)[0]
+        results: dict = {}
+        # Self first.
+        try:
+            with open("/run/readsb/aircraft.json", "rb") as fh:
+                data = _json.loads(fh.read())
+            ac = [a for a in (data.get("aircraft") or []) if a.get("lat") is not None]
+            results[self_host] = {"count": len(ac), "aircraft": ac[:50], "error": None}
+        except Exception as e:
+            results[self_host] = {"count": 0, "aircraft": [], "error": str(e)[:80]}
+        # Peers.
+        try:
+            peers = federation_discovery.list_peers()
+        except Exception:
+            peers = []
+        for p in peers:
+            host = getattr(p, "host", None) or "?"
+            ip = getattr(p, "ip", None)
+            port = getattr(p, "port", 8080)
+            if not ip:
+                results[host] = {"count": 0, "aircraft": [], "error": "no ip"}
+                continue
+            url = f"http://{ip}:{port}/api/aircraft"
+            try:
+                req = _ur.Request(url, headers={"User-Agent": "scanpi-fed-aircraft/1"})
+                with _ur.urlopen(req, timeout=4) as resp:
+                    body = _json.loads(resp.read())
+                ac = [a for a in (body.get("aircraft") or []) if a.get("lat") is not None]
+                results[host] = {"count": len(ac), "aircraft": ac[:50], "error": None}
+            except (_ue.URLError, OSError, ValueError) as e:
+                results[host] = {"count": 0, "aircraft": [], "error": str(e)[:80]}
+        total = sum(r["count"] for r in results.values())
+        return {"nodes": results, "total_aircraft": total, "node_count": len(results)}
 
     @app.on_event("startup")
     async def _federation_startup():
