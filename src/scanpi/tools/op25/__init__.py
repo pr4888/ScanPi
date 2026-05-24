@@ -363,19 +363,35 @@ class OP25Tool(Tool):
                 raise HTTPException(404, "clip not found")
             # Browsers can't play 8kHz WAV (P25's native rate) cleanly — most
             # only handle >=16kHz, and 8kHz comes through tinny / distorted.
-            # Transcode to 48kHz mono with a voice bandpass + small volume
-            # boost on first request; cache as .48k.wav alongside.
+            # Transcode to 48kHz mono on first request; cache alongside.
+            #
+            # Filter chain (matches trunk-recorder's Broadcastify pipeline
+            # defaults — researched against IMBE codec characteristics):
+            #   - soxr resampler for 8k→48k (much cleaner than default linear)
+            #   - 250-3500 Hz bandpass matches IMBE's actual modeled range
+            #     (kills sub-bass rumble + the buzzy 3500-4000 Hz roll-off slop)
+            #   - acompressor smooths the call-to-call loudness swings by
+            #     squashing peaks and lifting quiet voices
+            #   - loudnorm to I=-16 LUFS / TP=-1.5 dBTP / LRA=11 — the
+            #     Broadcastify-compatible loudness target
+            # Cache filename has a .v2 in it so old .48k.wav caches generated
+            # with the original (volume=3 highpass=200 lowpass=3400) chain
+            # don't get served — they'd undo the upgrade.
             src = Path(row["clip_path"])
-            upsampled = src.with_suffix(".48k.wav")
+            upsampled = src.with_suffix(".v2.48k.wav")
             if not upsampled.exists():
                 try:
                     import subprocess
                     subprocess.run([
-                        "ffmpeg", "-y", "-i", str(src),
-                        "-ar", "48000", "-ac", "1",
-                        "-af", "volume=3,highpass=f=200,lowpass=f=3400",
+                        "ffmpeg", "-y", "-i", str(src), "-ac", "1",
+                        "-af",
+                        "aresample=48000:resampler=soxr:precision=28,"
+                        "highpass=f=250,lowpass=f=3500,"
+                        "acompressor=threshold=-22dB:ratio=3:attack=10:release=180:makeup=4,"
+                        "loudnorm=I=-16:TP=-1.5:LRA=11",
+                        "-ar", "48000", "-c:a", "pcm_s16le",
                         str(upsampled),
-                    ], capture_output=True, timeout=10)
+                    ], capture_output=True, timeout=15)
                 except Exception:
                     pass  # fall through to original if ffmpeg missing
             served = upsampled if upsampled.exists() else src
