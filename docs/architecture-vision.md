@@ -327,6 +327,18 @@ tarball deploys, NUC uses git pull at `/opt/ScanPi`.
   visible in `/api/peers` on each node, all running the correlator.
   Each node's profile.toml seeded with the other two as
   Tailscale MagicDNS names.
+- **Mosquitto bridges ACTIVE across all 3 nodes** — each broker now
+  binds `0.0.0.0:1883` and has `/etc/mosquitto/conf.d/peer-<host>.conf`
+  for each peer (subscribe inbound, `topic scanpi/+/# in 0`). End-to-end
+  MQTT flow verified: publish on scanpi reaches NUC subscriber. The
+  cross-node correlator now ACTUALLY sees peer events (vs the prior
+  state where each correlator only saw its own broker). Configs are
+  pre-wired manually + persisted on disk so survive reboots.
+  Note: `/api/peers` still reports `bridge_enabled: false` — that's
+  the runtime auto-bridge module (federation/bridge.py) which can't
+  write /etc/mosquitto/conf.d/ as a non-root user. The pre-wired
+  configs are the operational source of truth. Worth fixing the
+  reporting to reflect "bridges_present" by reading the conf.d dir.
 - **Tier 1 dashboard customize**: per-widget checkboxes + ↑↓ reorder
   in hamburger drawer, layout persisted to localStorage.
 
