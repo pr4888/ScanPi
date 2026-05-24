@@ -20,6 +20,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from .coordinator import SdrCoordinator
+from .federation import discovery as federation_discovery
 from .tools import Tool, ToolRegistry
 
 log = logging.getLogger(__name__)
@@ -652,6 +653,61 @@ def create_app(registry: ToolRegistry, coordinator: SdrCoordinator) -> FastAPI:
     @app.get("/api/health")
     def health():
         return {"status": "ok", "tools": [t.id for t in registry.all()], "active_sdr": coordinator.active}
+
+    # ---------------------------------------------------------------- federation
+    #
+    # mDNS peer discovery. Per docs/federation.md, every failure here is
+    # logged and swallowed so the rest of scanpi-v3 keeps running standalone
+    # if the LAN / zeroconf isn't available.
+
+    @app.get("/api/peers")
+    def list_peers():
+        """All currently-discovered scanpi peers on the LAN/Tailscale.
+
+        Returns an empty list when discovery never started or no peers are
+        visible — never 5xx."""
+        try:
+            peers = [p.to_dict() for p in federation_discovery.list_peers()]
+        except Exception:   # noqa: BLE001 — must not 500 even if discovery exploded
+            log.exception("/api/peers failed; returning empty list")
+            peers = []
+        return {
+            "peers": peers,
+            "count": len(peers),
+            "discovery_running": federation_discovery.is_running(),
+        }
+
+    @app.on_event("startup")
+    async def _federation_startup():
+        import asyncio as _asyncio
+        import socket as _socket
+
+        # Discover the host's tool ids so peers know what we offer.
+        tool_ids = [t.id for t in registry.all()]
+        host = _socket.gethostname().split(".", 1)[0]
+        try:
+            from . import __version__ as _ver
+        except Exception:
+            _ver = ""
+        meta = federation_discovery.AppMeta(
+            host=host,
+            port=8080,
+            tools=tool_ids,
+            role="pi",
+            version=_ver,
+            dashboard_url=f"http://{host}.local:8080/",
+        )
+        try:
+            federation_discovery.start(_asyncio.get_event_loop(), meta)
+        except Exception:   # noqa: BLE001
+            log.exception("federation discovery failed to start; continuing without it")
+
+    @app.on_event("shutdown")
+    async def _federation_shutdown():
+        try:
+            federation_discovery.stop()
+        except Exception:   # noqa: BLE001
+            log.exception("federation discovery stop failed")
 
     return app
 
