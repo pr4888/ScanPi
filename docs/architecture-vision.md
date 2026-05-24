@@ -318,13 +318,135 @@ evolving context. That keeps the wakeup prompt from drifting into a
 All three nodes pulled to master tip today; scanpi2 + scanpi1 use flat
 tarball deploys, NUC uses git pull at `/opt/ScanPi`.
 
-**Recent shipped (evening 2026-05-24):**
-- **Hostname renames executed**: scanpi → `scanpi1`, scanpi-1 → `scanpi2`
+**Recent shipped (late evening 2026-05-24 — post-reframe):**
+- **`scanpi.local` URL restored** on both pis via `scanpi-mdns-alias.service`
+  (systemd unit running `avahi-publish -a -R scanpi.local $(hostname -I)`).
+  System hostnames stay `scanpi1` / `scanpi2` for MQTT source-tag
+  uniqueness, but the user-facing URL is `http://scanpi.local` on either
+  LAN (each LAN is separate, no collision). Persists across reboots
+  (`Restart=always`). User explicitly preferred this URL form — earlier
+  rename over-rotated.
+- **Memory + docs sync**: saved `project_scanpi_vision.md` (sit-awareness
+  product reframe), `reference_scanpi_fleet.md` (3-node inventory),
+  `feedback_simpleton_ux.md` (beta tester URL rule), `feedback_lan_only_
+  security.md` (security constraint), `reference_vision_doc.md` (canon
+  pointer). MEMORY.md index refreshed.
+
+**SCOPE REFRAME (user 2026-05-24 late evening, verbatim):**
+> "dont make this some dumb shit work hard to make this all a awesome
+> system and they utilizes all avaialble sdr to max and will help future
+> mesh networks spread for meshtastic and other family sit awareness
+> network"
+
+ScanPi is no longer "a radio scanner with extras." It's the **family
+situational-awareness mesh** of which radio scanning is one capability.
+Future pillars: Meshtastic LoRa, NOAA SAME, APRS, multi-node TDoA
+geolocation. Federation MQTT mesh is the substrate every new capability
+plugs into. UI should headline the cross-node SitAwareness console, not
+hide it behind a sub-tab.
+
+**SDR utilization audit (surveyed 2026-05-24 late evening):**
+
+| Node | SDR | Currently doing | Status |
+|---|---|---|---|
+| scanpi1 | NESDR SMArTee v5 | OP25 CSWN (Troop E) | ✓ working |
+| scanpi1 | **HackRF One** | **NOTHING** | ❌ IDLE |
+| scanpi2 | NESDR | OP25 CSWN | ✓ working |
+| scanpi2 | pingUSB FTDI | ADS-B → tar1090 | ✓ working |
+| NUC | NESDR #1 | OP25 (clmrn_cfg.json) | ✓ working |
+| NUC | NESDR #2 | **NOTHING** | ❌ IDLE |
+| NUC | **HackRF One** | **NOTHING** | ❌ IDLE |
+| NUC | **USRP B200-mini** | **NOTHING** | ❌ IDLE |
+
+Half the fleet's SDRs sit unused. Plan below.
+
+**Federation app-state drift caught in survey:**
+- `/api/peers` returns `bridge_enabled: false` on all 3 nodes despite
+  mosquitto bridges being configured + running at OS level. ScanPi
+  app's internal bridge-status field is decoupled from OS mosquitto.
+- `/api/peers` still shows peer hostnames as `scanpi` and `scanpi-1`
+  (pre-rename labels). Likely cached from mDNS / Tailscale labels —
+  cosmetic but confusing.
+- `discovery_running` is true only on scanpi2; false on scanpi1 + NUC.
+  Either a discovery loop didn't start on those nodes, or it stopped.
+
+---
+
+## NEXT SESSION: drive home (in priority order)
+
+**1. Light up scanpi1's HackRF (highest leverage, smallest scope).**
+   The HackRF tool is loaded with `hackrf_gmrs_frs` profile but "currently
+   stopped" per earlier state. Start it. Concretely:
+   - POST `/api/coordinator/activate {"tool_id":"hackrf"}` while OP25 is
+     also active? Check whether the coordinator allows multi-tool active
+     state. If not, the design needs to support concurrent tools on
+     different SDRs.
+   - Verify HackRF starts cleanly without claiming the NESDR or
+     interfering with OP25.
+   - Default it to: GMRS/FRS continuous scan + 162.4xx NOAA WX rotation +
+     opportunistic 25-30 MHz wideband survey when not scanning.
+   - Publish hackrf events to `scanpi/scanpi1/hackrf/...` topic so
+     federation carries them.
+
+**2. Build the SitAwareness Mesh console widget.**
+   This is the user-asked "bigger picture" view. Built as a customize
+   drawer widget so dad can toggle it on. Specs:
+   - `data-widget="mesh-overview"`, default-hidden (dad can opt in).
+   - Panel content (3 rows):
+     - Peer status grid: each node card shows online/offline, current
+       active tool(s), SDR utilization (HackRF/USRP/NESDR badges with
+       what each is doing), last-seen latency.
+     - Cross-site event feed: last N federation events (P25 calls
+       correlated across nodes, peer ADS-B contacts, future Meshtastic
+       msgs). Click → details.
+     - "Plug-in slots" preview: dim entries for Meshtastic, APRS,
+       NOAA SAME marked "future" so dad sees the bigger vision.
+   - Data source: `/api/federation/peers` + `/api/federation/canonical_
+     calls?since_s=900` (already exist) + new endpoint `/api/federation/
+     mesh_status` aggregating SDR utilization per peer.
+
+**3. NUC USRP + HackRF + second NESDR utilization.**
+   The NUC has the best instrument in the fleet (USRP B200-mini, 70 MHz
+   - 6 GHz, 56 MHz BW) sitting idle. Options to pick from:
+   - USRP: continuous NOAA WX + weather radio + HF/SW receive on a
+     fixed band. Or: second P25 system (different state/region) for
+     comparative coverage.
+   - NUC HackRF: anomaly-detection wideband survey (already designed
+     in `BurstDetector`, just needs to be wired with HackRF as source).
+   - NUC NESDR #2: VHF aviation (118-137 AM) or marine (156-162 FM) or
+     a third P25 system.
+   Pick one per SDR and wire it. Don't over-design.
+
+**4. Meshtastic plug-in architecture (no hardware yet — design only).**
+   Reserve `scanpi/<host>/meshtastic/{rx,tx,nodes,position}` topic
+   namespace. Add a stub `tools/meshtastic/` module that's no-op without
+   hardware but registers as a federation publisher when present. Update
+   `profiles/sdrs/meshtastic.toml` per docs/architecture-vision.md
+   section 1 above. User gets the cheap Heltec WiFi LoRa 32 v3 (~$30)
+   when ready to actually wire it.
+
+**5. Fix federation app-state drift.**
+   - `bridge_enabled` should reflect actual mosquitto bridge state —
+     poll `/etc/mosquitto/conf.d/peer-*.conf` count or `mosquitto_ctrl`.
+   - `discovery_running` false on scanpi1+NUC — restart discovery loop
+     or fix race in `app_v3.py` startup.
+   - Refresh peer hostname display from current node `/api/health` host
+     field rather than mDNS cache.
+
+**6. Real end-to-end QC (the "drive home" finale).**
+   - Confirm dad can hit `http://scanpi.local` from his phone on his
+     LAN. (Direct confirmation, not assumption.)
+   - Confirm sister beta-test plan: pick a date, draft a 3-line
+     "what to look at" note for them.
+   - Trigger a real P25 call (wait or use a Troop E radio if available),
+     verify it shows up correlated on at least 2 nodes' dashboards with
+     the multi-site badge.
+
+**Hostname renames executed (cleanup detail from earlier today):** scanpi → `scanpi1`, scanpi-1 → `scanpi2`
   via `hostnamectl set-hostname` + `/etc/hosts` update + scanpi-v3
   restart so `mqtt_topics.topic()` picks up the new gethostname.
   Tailscale labels unchanged. New mDNS names: `scanpi1.local` /
-  `scanpi2.local`. Old `scanpi.local` no longer resolves on dad's pi
-  (was a duplicate of user's pi anyway, broken in 3-node fleet).
+  `scanpi2.local` PLUS `scanpi.local` (avahi alias service, see above).
 - **Mosquitto bridge configs rewritten with source-specific topics**:
   each bridge now subscribes only to its peer's hostname-tagged topic
   (`topic scanpi/<peer_hostname>/# in 0` + `try_private true`). Cross-
