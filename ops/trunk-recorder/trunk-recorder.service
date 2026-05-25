@@ -1,0 +1,15 @@
+[Unit]
+Description=trunk-recorder — wideband P25 multi-system capture (CSWN Troop E)
+After=network.target
+Conflicts=scanpi-v3.service
+
+[Service]
+Type=simple
+User=t4
+WorkingDirectory=/home/t4/trunk-recorder
+ExecStart=/usr/local/bin/trunk-recorder --config=config.json
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

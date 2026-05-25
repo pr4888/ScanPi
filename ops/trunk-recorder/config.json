@@ -1,0 +1,28 @@
+{
+  "ver": 2,
+  "sources": [{
+    "center": 770000000,
+    "rate": 10000000,
+    "ppm": 0,
+    "gain": 30,
+    "agc": false,
+    "digitalRecorders": 4,
+    "driver": "osmosdr",
+    "device": "uhd,serial=31FD9D0"
+  }],
+  "systems": [{
+    "control_channels": [773131250, 773931250],
+    "type": "p25",
+    "modulation": "qpsk",
+    "shortName": "CSWN-E",
+    "talkgroupsFile": "talkgroups.csv",
+    "uploadScript": "",
+    "audioArchive": true,
+    "transmissionArchive": false,
+    "callLog": true,
+    "compressWav": true,
+    "minDuration": 0.5
+  }],
+  "captureDir": "/home/t4/trunk-recorder/audio",
+  "logLevel": "info"
+}
