@@ -129,7 +129,7 @@
     <label><input type="checkbox" class="layer-toggle" data-layer="lightning"> ⚡ Lightning</label>
     <label style="opacity:0.4;cursor:not-allowed" title="needs TDoA multi-node sync (future)"><input type="checkbox" disabled> ◎ RF-located TX</label>
     <label style="opacity:0.4;cursor:not-allowed" title="needs APRS hardware/decoder (future)"><input type="checkbox" disabled> ⌖ APRS</label>
-    <label style="opacity:0.4;cursor:not-allowed" title="needs LoRa hardware (future)"><input type="checkbox" disabled> ⌬ Meshtastic</label>
+    <label title="LoRa mesh node positions (from scanpi RAK4631 bridges)"><input type="checkbox" class="layer-toggle" data-layer="mesh"> ⌬ Meshtastic</label>
   </div>
 
   <div id="map"></div>
@@ -171,6 +171,7 @@ const weatherLayer = L.tileLayer(
   {opacity: 0.4, attribution: 'NEXRAD via Iowa State Mesonet', maxZoom: 12}
 );
 const lightningLayer = L.layerGroup();   // populated via blitzortung-style feed; stub
+const meshLayer = L.layerGroup().addTo(map);   // LoRa Meshtastic nodes
 
 // Layer toggle state (persisted in localStorage)
 const LAYER_KEY = "scanpi.geo.layers.v1";
@@ -182,6 +183,7 @@ const LAYER_MAP = {
   rfheat:    rfHeatLayer,
   weather:   weatherLayer,
   lightning: lightningLayer,
+  mesh:      meshLayer,
 };
 function loadLayerState() {
   try { return JSON.parse(localStorage.getItem(LAYER_KEY) || "{}") || {}; }
@@ -217,6 +219,7 @@ document.querySelectorAll('.layer-toggle').forEach(cb => {
       if (id === "ships")    refreshShips();
       if (id === "peers")    refreshPeers();
       if (id === "rfheat")   refreshRFHeat();
+      if (id === "mesh")     refreshMesh();
     }
   });
 });
@@ -661,16 +664,72 @@ async function refreshRFHeat() {
   });
 }
 
+// ---- Meshtastic LoRa nodes (cross-bridged via federation) -------------
+const meshById = new Map();
+function meshIcon(color, hasPos) {
+  return L.divIcon({
+    html: `<div style="
+      width:16px;height:16px;border:2px solid ${color};
+      background:transparent;transform:rotate(45deg);
+      box-shadow:0 0 6px ${color};
+      display:flex;align-items:center;justify-content:center;
+      color:${color};font-weight:bold;font-size:9px;
+      ">⌬</div>`,
+    className: 'mesh-icon',
+    iconSize: [16, 16], iconAnchor: [8, 8],
+  });
+}
+async function refreshMesh() {
+  if (!map.hasLayer(meshLayer)) return;
+  let agg;
+  try { agg = await fetch('/api/federation/meshtastic').then(r => r.json()); }
+  catch (e) { return; }
+  const seen = new Set();
+  (agg.nodes || []).forEach(n => {
+    if (n.lat == null || n.lon == null) return;   // skip nodes without position yet
+    seen.add(n.id);
+    const color = colorForNode(n.via_host || "mesh");
+    const name = n.long_name || n.short_name || ('!' + n.id);
+    const last = n.last_seen ? fmtAgo(n.last_seen) : 'never';
+    const battery = n.battery != null ? n.battery + '%' : '?';
+    const text = n.last_text ? `<div class="pop-tx">"${escapeHtml(n.last_text)}"</div>` : '';
+    const popup = `
+      <span class="pop-label">⌬ ${escapeHtml(name)}</span>
+      <div class="pop-meta">id !${n.id} · via <b style="color:${color}">${escapeHtml(n.via_host||'?')}</b> · battery ${battery}</div>
+      <div class="pop-meta">${escapeHtml(n.hw_model||'?')} · last seen ${last}</div>
+      ${text}
+    `;
+    const existing = meshById.get(n.id);
+    if (existing) {
+      existing.marker.setLatLng([n.lat, n.lon]);
+      existing.marker.setPopupContent(popup);
+    } else {
+      const m = L.marker([n.lat, n.lon], {icon: meshIcon(color, true)});
+      m.bindPopup(popup);
+      m.addTo(meshLayer);
+      meshById.set(n.id, {marker: m});
+    }
+  });
+  for (const [id, entry] of meshById.entries()) {
+    if (!seen.has(id)) {
+      meshLayer.removeLayer(entry.marker);
+      meshById.delete(id);
+    }
+  }
+}
+
 setMode('live');
 refreshHealth();
 refreshAircraft();
 refreshShips();
 refreshPeers();
 refreshRFHeat();
+refreshMesh();
 setInterval(refreshHealth, 60000);
 setInterval(refreshAircraft, 6000);
 setInterval(refreshShips, 8000);
 setInterval(refreshPeers, 30000);
 setInterval(refreshRFHeat, 8000);
+setInterval(refreshMesh, 30000);
 </script>
 </body></html>

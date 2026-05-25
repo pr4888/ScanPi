@@ -2024,6 +2024,61 @@ def create_app(registry: ToolRegistry, coordinator: SdrCoordinator) -> FastAPI:
             "stats": c.stats(),
         }
 
+    @app.get("/api/meshtastic")
+    def own_meshtastic():
+        """Local Meshtastic nodes seen via the RAK4631 USB bridge.
+        Read from /run/meshtastic/nodes.json maintained by meshtastic-bridge."""
+        import json as _json
+        try:
+            with open("/run/meshtastic/nodes.json", "rb") as fh:
+                return _json.loads(fh.read())
+        except Exception:
+            return {"now": 0, "node_count": 0, "via_host": "", "nodes": []}
+
+    @app.get("/api/federation/meshtastic")
+    def federation_meshtastic():
+        """Aggregate Meshtastic node table across self + peers. Each node only
+        has ONE source of truth (the scanpi that bridged it via USB), but every
+        peer can serve up its own bridge's nodes — federation lets the map see
+        all of them on every node's UI."""
+        import socket as _socket
+        import urllib.request as _ur
+        import urllib.error as _ue
+        import json as _json
+        self_host = _socket.gethostname().split(".", 1)[0]
+        all_nodes: dict = {}
+        try:
+            local = own_meshtastic()
+            for n in local.get("nodes", []):
+                all_nodes[n["id"]] = n
+        except Exception:
+            pass
+        try:
+            peers = federation_discovery.list_peers()
+        except Exception:
+            peers = []
+        for p in peers:
+            ip = getattr(p, "ip", None)
+            port = getattr(p, "port", 8080)
+            if not ip:
+                continue
+            url = f"http://{ip}:{port}/api/meshtastic"
+            try:
+                req = _ur.Request(url, headers={"User-Agent": "scanpi-fed-mesh/1"})
+                with _ur.urlopen(req, timeout=4) as resp:
+                    body = _json.loads(resp.read())
+                for n in body.get("nodes", []):
+                    # Last bridge wins if duplicated (shouldn't normally happen)
+                    existing = all_nodes.get(n["id"])
+                    if existing is None or n.get("last_seen", 0) > existing.get("last_seen", 0):
+                        all_nodes[n["id"]] = n
+            except (_ue.URLError, OSError, ValueError):
+                pass
+        return {
+            "node_count": len(all_nodes),
+            "nodes": list(all_nodes.values()),
+        }
+
     @app.get("/api/federation/ships")
     def federation_ships():
         """Aggregate AIS ship positions across self + peers. Reads
