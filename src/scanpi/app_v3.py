@@ -1271,10 +1271,40 @@ async function renderRecent(){
           duration:e.duration_s, transcript:e.transcript,
           id:e.id, has_clip:!!e.clip_path,
           priority: e.priority,
+          via_host: _localHost,  // origin: this node
         });
       } catch(_) {}
     }
     await canonicalPromise;
+    // ALSO merge in peer-only calls from the federation correlator. Every
+    // canonical call has captures[]; if none of those captures came from
+    // our local host, surface them as PEER calls in the same feed so
+    // scanpi1 sees NUC's calls (and vice versa).
+    try {
+      const fr = await fetch("/api/federation/canonical_calls?since_s=1800").then(r=>r.json());
+      for (const c of fr.canonical_calls || []) {
+        const cc = c.canonical_call || {};
+        const captures = c.captures || [];
+        const fromLocal = captures.some(cap => cap.source_host === _localHost);
+        if (fromLocal) continue;   // already in our local list
+        // Use the freshest capture as the rendered call
+        const best = captures.reduce((a,b) => (b.start_ts > a.start_ts ? b : a), captures[0]);
+        if (!best) continue;
+        items.push({
+          ts: best.start_ts || cc.start_ts,
+          tool: "op25",
+          toolName: "OP25 (peer)",
+          label: best.tg_name || cc.tg_name || ("TG-" + (best.tgid||"?")),
+          duration: best.duration_s,
+          transcript: best.transcript || cc.transcript,
+          id: best.call_id,
+          has_clip: !!best.audio_url,
+          peer_audio_url: best.audio_url,
+          via_host: best.source_host,
+          priority: best.alert_kind ? 9 : 0,
+        });
+      }
+    } catch (_) {}
     // Two views: chronological (for newest-arrival detection) and display
     // (sorted by priority then ts). _items keeps the display order so that
     // J/K next/prev navigate exactly what the user sees.
@@ -1364,11 +1394,15 @@ async function renderRecent(){
       const starred = _isStarred(first);
       const starClass = starred ? " starred" : "";
       const starGlyph = starred ? "★" : "☆";
+      // Peer-call badge — when this row came from a peer node (not local)
+      const viaPeer = (first.via_host && first.via_host !== _localHost)
+        ? `<span class="peer-tag" title="captured by peer ${first.via_host}" style="display:inline-block;font-size:8px;letter-spacing:1px;padding:1px 4px;margin-right:4px;border:1px solid var(--amber-dim);color:var(--amber);background:rgba(255,180,71,0.08)">via ${first.via_host.replace('t4-NUC11TNFi7','nuc')}</span>`
+        : "";
       return `<div class="call-row${filterClass}${catClass}${starClass}" data-id="${first.id}" data-tool="${first.tool}" data-key="${_itemKey(first)}" data-conv-key="${g.key}" data-conv-count="${g.count}" data-prio="${prio}">
         <span class="play-icon">${icon}</span>
         <button class="star-btn${starClass}" title="${starred?'Unstar':'Star'}">${starGlyph}</button>
         <span class="ts">${ts}</span>
-        <span class="label">${badge}${fedBadge}<span class="src">${g.tool}</span>${g.label}${prioChip}</span>
+        <span class="label">${viaPeer}${badge}${fedBadge}<span class="src">${g.tool}</span>${g.label}${prioChip}</span>
         <span class="dur">${dur}</span>
       </div>${tx}${children}`;
     }).join("");
