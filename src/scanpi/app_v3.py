@@ -244,6 +244,8 @@ DASHBOARD_BODY = """
 
 <button id="ham-btn" onclick="toggleDrawer()" title="Tools">☰</button>
 <aside id="tools-drawer">
+  <h3>Family Mesh — other nodes</h3>
+  <div id="peer-links" style="margin-bottom:14px">Loading…</div>
   <h3>Customize dashboard</h3>
   <div id="customize-list">Loading…</div>
   <button id="customize-reset" style="font-size:10px;padding:3px 8px;background:transparent;border:1px solid var(--border);color:var(--amber);cursor:pointer;margin-top:8px;letter-spacing:1px">RESET TO DEFAULT</button>
@@ -384,8 +386,43 @@ document.addEventListener("click", e => {
   }
 });
 
+// ── Peer-links panel — direct dashboard links to every other scanpi node
+async function renderPeerLinks(){
+  const target = document.getElementById("peer-links");
+  if (!target) return;
+  let peers = [], selfHost = "?";
+  try {
+    const [p, h] = await Promise.all([
+      fetch("/api/peers").then(r=>r.json()),
+      fetch("/api/health").then(r=>r.json()),
+    ]);
+    peers = p.peers || [];
+    selfHost = h.host || "?";
+  } catch (e) {
+    target.innerHTML = '<div style="color:var(--amber);font-size:11px">peers api unreachable</div>';
+    return;
+  }
+  if (peers.length === 0) {
+    target.innerHTML = '<div style="color:var(--green-dim);font-size:11px">no peers discovered yet</div>';
+    return;
+  }
+  const now = Date.now() / 1000;
+  target.innerHTML = peers.map(p => {
+    const age = now - (p.last_seen || 0);
+    const online = age < 60;
+    const dot = online ? '<span style="color:var(--green)">●</span>' : '<span style="color:var(--amber)">○</span>';
+    const url = p.dashboard_url || ('http://' + (p.ip || '?') + ':' + (p.port || 8080) + '/');
+    const status = online ? 'online' : ('last seen ' + Math.floor(age) + 's ago');
+    return '<a href="' + url + '" target="_blank" style="display:block;padding:8px 10px;margin-bottom:6px;border:1px solid var(--border);background:var(--bg);text-decoration:none;color:var(--green);font-size:12px">'
+         + dot + ' <strong>' + (p.host || '?') + '</strong>'
+         + '<div style="color:var(--green-dim);font-size:10px;margin-top:2px">' + status + ' &middot; ' + (p.ip || '?') + ':' + (p.port || 8080) + '</div>'
+         + '</a>';
+  }).join('');
+}
+
 // ── Tools drawer (the old tools grid, now in the sidebar) ──
 async function renderTools(){
+  renderPeerLinks();   // also refresh peer links each tick
   const [sdr, tools] = await Promise.all([
     fetch("/api/coordinator/status").then(r=>r.json()),
     fetch("/api/tools").then(r=>r.json()),
