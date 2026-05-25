@@ -124,7 +124,7 @@
     <label><input type="checkbox" class="layer-toggle" data-layer="aircraft" checked> ✈ ADS-B</label>
     <label><input type="checkbox" class="layer-toggle" data-layer="ships" checked> ⛴ AIS ships</label>
     <label><input type="checkbox" class="layer-toggle" data-layer="peers" checked> ◉ Peer nodes</label>
-    <label><input type="checkbox" class="layer-toggle" data-layer="coverage"> ▦ ADS-B coverage heat</label>
+    <label title="Heatmap of all RF activity the fleet hears — color by frequency (low=cool, high=hot), opacity by combined RSSI"><input type="checkbox" class="layer-toggle" data-layer="rfheat"> ▦ RF heatmap (all bands)</label>
     <label><input type="checkbox" class="layer-toggle" data-layer="weather"> ☁ NEXRAD weather</label>
     <label><input type="checkbox" class="layer-toggle" data-layer="lightning"> ⚡ Lightning</label>
     <label style="opacity:0.4;cursor:not-allowed" title="needs TDoA multi-node sync (future)"><input type="checkbox" disabled> ◎ RF-located TX</label>
@@ -157,12 +157,15 @@ L.tileLayer(
   }
 ).addTo(map);
 
+// ---- state (hoisted: layer-toggle code below references `mode`) -------
+let mode = 'live';
+
 const liveLayer = L.layerGroup().addTo(map);
 const histLayer = L.layerGroup();   // not added by default
 const aircraftLayer = L.layerGroup().addTo(map);
 const shipsLayer = L.layerGroup().addTo(map);
 const peersLayer = L.layerGroup().addTo(map);
-const coverageLayer = L.layerGroup();   // off by default — heavy
+const rfHeatLayer = L.layerGroup();   // off by default — universal RF heatmap, all bands
 const weatherLayer = L.tileLayer(
   'https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-n0q-900913/{z}/{x}/{y}.png',
   {opacity: 0.4, attribution: 'NEXRAD via Iowa State Mesonet', maxZoom: 12}
@@ -172,11 +175,11 @@ const lightningLayer = L.layerGroup();   // populated via blitzortung-style feed
 // Layer toggle state (persisted in localStorage)
 const LAYER_KEY = "scanpi.geo.layers.v1";
 const LAYER_MAP = {
-  streets:   liveLayer,        // also controls histLayer per mode
+  streets:   liveLayer,
   aircraft:  aircraftLayer,
   ships:     shipsLayer,
   peers:     peersLayer,
-  coverage:  coverageLayer,
+  rfheat:    rfHeatLayer,
   weather:   weatherLayer,
   lightning: lightningLayer,
 };
@@ -209,18 +212,14 @@ document.querySelectorAll('.layer-toggle').forEach(cb => {
     s[id] = cb.checked;
     saveLayerState(s);
     applyLayerToggle(id, cb.checked);
-    // Trigger immediate refresh of dynamic layers when turning on
     if (cb.checked) {
       if (id === "aircraft") refreshAircraft();
-      if (id === "ships") refreshShips();
-      if (id === "peers") refreshPeers();
-      if (id === "coverage") refreshCoverage();
+      if (id === "ships")    refreshShips();
+      if (id === "peers")    refreshPeers();
+      if (id === "rfheat")   refreshRFHeat();
     }
   });
 });
-
-// ---- state -----------------------------------------------------------
-let mode = 'live';
 let pollTimer = null;
 let pinsById = new Map();   // id -> {marker, ts, layer}
 const FADE_MS = 1500;
@@ -616,30 +615,48 @@ async function refreshPeers() {
   }
 }
 
-// ---- Coverage heatmap (per-peer RSSI density of recent ADS-B msgs) ----
-// Each cell is a faint colored circle at an aircraft position; the source
-// node determines the color, so areas with overlapping coverage show as
-// blended hot zones. Decays as positions update.
-const coverageMarkers = new Map();
-async function refreshCoverage() {
-  if (!map.hasLayer(coverageLayer)) return;
+// ---- Universal RF heatmap -----------------------------------------------
+// Aggregates every RF signal the fleet detects (ADS-B, AIS, hackrf open
+// channels, P25 CC, ysone ISM hits, anomaly bursts) into one heatmap.
+// Color encodes FREQUENCY (low=cool blue, high=hot red).
+// Opacity encodes signal strength (RSSI). Stacking circles blend at hot
+// zones, so overlapping receivers visibly amplify a spot.
+function colorForFreq(hz) {
+  const mhz = hz / 1e6;
+  // Continuous gradient blue -> cyan -> green -> yellow -> orange -> red
+  // mapped over the useful spectrum 30 MHz -> 6 GHz on a log scale.
+  if (!mhz || mhz <= 0) return '#0066ff';
+  const t = Math.max(0, Math.min(1, (Math.log10(mhz) - 1.5) / 2.0));   // 30MHz=0, 6GHz=1
+  // Hue: 240 (blue) -> 0 (red)
+  const h = (1 - t) * 240;
+  return `hsl(${h.toFixed(0)}, 100%, 55%)`;
+}
+function opacityForRSSI(rssi_dbm) {
+  // -100 dBm → 0.05, 0 dBm → 0.6 (cap). Saturating linear.
+  if (rssi_dbm == null) return 0.15;
+  const x = Math.max(-100, Math.min(0, rssi_dbm));
+  return 0.05 + ((x + 100) / 100) * 0.55;
+}
+async function refreshRFHeat() {
+  if (!map.hasLayer(rfHeatLayer)) return;
   let agg;
-  try { agg = await fetch('/api/federation/aircraft').then(r => r.json()); }
+  try { agg = await fetch('/api/federation/rf_activity').then(r => r.json()); }
   catch (e) { return; }
-  // Clear and re-render — coverage is a snapshot, not tracked
-  coverageLayer.clearLayers();
-  Object.entries(agg.nodes || {}).forEach(([host, info]) => {
-    const color = colorForNode(host);
-    (info.aircraft || []).forEach(a => {
-      if (a.lat == null || a.lon == null) return;
-      const rssi = a.rssi != null ? a.rssi : -25;
-      // Stronger signal = larger radius. rssi ~ -10 (close) to -30 (far)
-      const radius = Math.max(800, Math.min(8000, (rssi + 35) * 600));
-      L.circle([a.lat, a.lon], {
+  rfHeatLayer.clearLayers();
+  Object.entries(agg.nodes || {}).forEach(([host, items]) => {
+    items.forEach(it => {
+      if (it.lat == null || it.lon == null) return;
+      const color = colorForFreq(it.freq_hz);
+      const opacity = opacityForRSSI(it.rssi_dbm);
+      // Radius scaled by signal type: positioned signals (ADS-B/AIS) are
+      // tight; receiver-located signals (hackrf/p25/ysone) get a bigger
+      // bubble since they represent "heard from somewhere around here"
+      const radius = (it.type === 'adsb' || it.type === 'ais') ? 700 : 2500;
+      L.circle([it.lat, it.lon], {
         radius: radius,
-        color: color, weight: 1, opacity: 0.35,
-        fillColor: color, fillOpacity: 0.08,
-      }).addTo(coverageLayer);
+        color: color, weight: 0,
+        fillColor: color, fillOpacity: opacity,
+      }).addTo(rfHeatLayer);
     });
   });
 }
@@ -649,11 +666,11 @@ refreshHealth();
 refreshAircraft();
 refreshShips();
 refreshPeers();
-refreshCoverage();
+refreshRFHeat();
 setInterval(refreshHealth, 60000);
 setInterval(refreshAircraft, 6000);
 setInterval(refreshShips, 8000);
 setInterval(refreshPeers, 30000);
-setInterval(refreshCoverage, 15000);
+setInterval(refreshRFHeat, 8000);
 </script>
 </body></html>

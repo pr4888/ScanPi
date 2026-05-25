@@ -2143,6 +2143,170 @@ def create_app(registry: ToolRegistry, coordinator: SdrCoordinator) -> FastAPI:
             "lon": center[1] if len(center) > 1 else None,
         }
 
+    @app.get("/api/rf_activity")
+    def own_rf_activity():
+        """Universal RF activity snapshot for the heatmap layer.
+
+        Surfaces every signal this node is currently receiving — ADS-B
+        aircraft (1090 MHz at their own position), AIS ships (162 MHz
+        at their position), HackRF channels with open squelch (at our
+        location), OP25 active control channel, ysone ISM hits.
+
+        Each item: {lat, lon, freq_hz, rssi_dbm, type, label, ts}
+        """
+        import json as _json
+        import time as _time
+        from .profile import get as _pget
+        center = _pget("geo.default_center", [None, None]) or [None, None]
+        self_lat = center[0] if len(center) > 0 else None
+        self_lon = center[1] if len(center) > 1 else None
+        items: list = []
+
+        # --- ADS-B aircraft (their own positions, 1090 MHz) ---
+        try:
+            with open("/run/readsb/aircraft.json", "rb") as fh:
+                ac_data = _json.loads(fh.read())
+            for a in (ac_data.get("aircraft") or []):
+                if a.get("lat") is None or a.get("lon") is None:
+                    continue
+                items.append({
+                    "lat": a["lat"], "lon": a["lon"],
+                    "freq_hz": 1090_000_000,
+                    "rssi_dbm": a.get("rssi"),
+                    "type": "adsb",
+                    "label": (a.get("flight") or a.get("hex") or "").strip(),
+                })
+        except Exception:
+            pass
+
+        # --- AIS ships (their own positions, ~162 MHz) ---
+        try:
+            with open("/run/ais/ships.json", "rb") as fh:
+                ais_data = _json.loads(fh.read())
+            for s in (ais_data.get("ships") or []):
+                if s.get("lat") is None or s.get("lon") is None:
+                    continue
+                items.append({
+                    "lat": s["lat"], "lon": s["lon"],
+                    "freq_hz": 162_000_000,
+                    "rssi_dbm": -30,
+                    "type": "ais",
+                    "label": (s.get("name") or f"MMSI {s.get('mmsi')}"),
+                })
+        except Exception:
+            pass
+
+        # --- HackRF active channels (at our receiver location) ---
+        # Pull channels via local self-call to the HackRF tool's own API.
+        if self_lat is not None and registry.get("hackrf") is not None:
+            try:
+                import urllib.request as _u
+                import urllib.error as _ue
+                with _u.urlopen("http://127.0.0.1:8080/tools/hackrf/api/channels",
+                                timeout=2) as r:
+                    ch_resp = _json.loads(r.read())
+            except (_ue.URLError, OSError, ValueError):
+                # Try the NUC's port too — same self-call pattern, different port
+                try:
+                    with _u.urlopen("http://127.0.0.1:8090/tools/hackrf/api/channels",
+                                    timeout=2) as r:
+                        ch_resp = _json.loads(r.read())
+                except Exception:
+                    ch_resp = {}
+            for ch in (ch_resp.get("channels") or []):
+                rssi = ch.get("last_rssi")
+                squelch = ch.get("squelch_db", -25)
+                if rssi is None or rssi < squelch - 5:
+                    continue
+                items.append({
+                    "lat": self_lat, "lon": self_lon,
+                    "freq_hz": ch.get("freq_hz"),
+                    "rssi_dbm": rssi,
+                    "type": "hackrf",
+                    "label": ch.get("name", "?"),
+                })
+
+        # --- OP25 active (just the CC) ---
+        op25 = registry.get("op25")
+        if op25 is not None and self_lat is not None:
+            try:
+                st = op25.status() if hasattr(op25, "status") else None
+                msg = (st.message if st else "") or ""
+                # Parse "cc 773.93125 MHz" out of the status message
+                import re
+                m = re.search(r"cc\s+([\d.]+)\s*MHz", msg)
+                if m:
+                    cc_mhz = float(m.group(1))
+                    items.append({
+                        "lat": self_lat, "lon": self_lon,
+                        "freq_hz": int(cc_mhz * 1_000_000),
+                        "rssi_dbm": -25,
+                        "type": "p25",
+                        "label": f"P25 CC {cc_mhz} MHz",
+                    })
+            except Exception:
+                pass
+
+        # --- ysone (YS1 ISM sweep) — surface configured band as a marker ---
+        ysone = registry.get("ysone")
+        if ysone is not None and self_lat is not None:
+            try:
+                st = ysone.status() if hasattr(ysone, "status") else None
+                if st and st.running:
+                    extra = (st.extra or {})
+                    start = float(extra.get("start_mhz", 915.0))
+                    stop = float(extra.get("stop_mhz", 915.0))
+                    items.append({
+                        "lat": self_lat, "lon": self_lon,
+                        "freq_hz": int(((start + stop) / 2) * 1_000_000),
+                        "rssi_dbm": float(extra.get("threshold_dbm", -70)),
+                        "type": "ysone",
+                        "label": f"ISM sweep {start:.0f}-{stop:.0f} MHz",
+                    })
+            except Exception:
+                pass
+
+        return {
+            "now": _time.time(),
+            "source_host": __import__("socket").gethostname().split(".", 1)[0],
+            "count": len(items),
+            "items": items[:300],
+        }
+
+    @app.get("/api/federation/rf_activity")
+    def federation_rf_activity():
+        """Aggregate /api/rf_activity from self + all peers. Heatmap consumer."""
+        import socket as _socket
+        import urllib.request as _ur
+        import urllib.error as _ue
+        import json as _json
+        self_host = _socket.gethostname().split(".", 1)[0]
+        nodes: dict = {}
+        try:
+            nodes[self_host] = own_rf_activity().get("items", [])
+        except Exception:
+            nodes[self_host] = []
+        try:
+            peers = federation_discovery.list_peers()
+        except Exception:
+            peers = []
+        for p in peers:
+            host = getattr(p, "host", "?")
+            ip = getattr(p, "ip", None)
+            port = getattr(p, "port", 8080)
+            if not ip:
+                continue
+            url = f"http://{ip}:{port}/api/rf_activity"
+            try:
+                req = _ur.Request(url, headers={"User-Agent": "scanpi-fed-rf/1"})
+                with _ur.urlopen(req, timeout=4) as resp:
+                    body = _json.loads(resp.read())
+                nodes[host] = body.get("items", [])
+            except (_ue.URLError, OSError, ValueError):
+                nodes[host] = []
+        total = sum(len(v) for v in nodes.values())
+        return {"nodes": nodes, "total_items": total, "node_count": len(nodes)}
+
     @app.get("/api/federation/aircraft")
     def federation_aircraft():
         """Aggregate ADS-B aircraft across self + all federation peers.
