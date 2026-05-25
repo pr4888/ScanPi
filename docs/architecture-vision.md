@@ -414,6 +414,72 @@ Half the fleet's SDRs sit unused. Plan below.
   - End-to-end mesh verified: `mosquitto_pub` on scanpi2 reached
     subscribers on BOTH scanpi1 AND NUC.
 
+**Recent shipped (2026-05-25 — pass 4, "try what you have"):**
+- **RAK4631 (WisBlock) discovered on scanpi1** USB `/dev/ttyACM0` — running
+  Meshtastic firmware 2.3.11 (RAK4631 hwModel, role CLIENT). Built
+  `meshtastic-bridge.py` (Python service via meshtastic lib + paho-mqtt)
+  that reads packets from USB serial and publishes to local mosquitto
+  under `msh/<host>/<packet_type>/<node_id>`. Also maintains
+  `/run/meshtastic/nodes.json` snapshot. Federation mosquitto bridges
+  extended to carry `msh/scanpi1/#` to NUC. Node renamed scanpi1-mesh
+  (short: spi1). MQTT config set but RAK has no WiFi — USB bridge IS the
+  uplink. Needs GPS module on WisBlock base for position broadcast, OR
+  other Meshtastic devices in radio range to populate map.
+- **rtl_433 (consumer device decoder) live on NUC NESDR #2** (SN 33882167).
+  Service: `rtl-433` apt + `rtl433-aggregator.py` (writes
+  `/run/rtl433/devices.json`). Hops 433.92 + 915 MHz. Captures TPMS,
+  weather stations, garage doors, smoke alarms, etc. Required killing
+  zombie `rtl_test` processes + USB bus soft-reset
+  (`echo 0 > /sys/bus/usb/devices/usb3/authorized; echo 1 > …`) after the
+  NESDR physically dropped from USB once.
+- **Backend `/api/meshtastic`, `/api/federation/meshtastic`,
+  `/api/devices`, `/api/federation/devices`** endpoints added
+  (commit `6de97dc`, `629706c`). Aggregator pattern same as
+  aircraft/ships/peers_geo — fetches each peer's local endpoint and
+  merges. Each device record tagged with `via_host` so the map can color
+  by source node.
+- **Geo map gets two new toggleable layers**: `⌬ Meshtastic` (LoRa nodes
+  with positions) and `🌡 Consumer devices (rtl_433)` (cluster pin per
+  scanpi receiver showing device count + list popup). LocalStorage
+  remembers per-device which layers are on. Both off by default in the
+  hidden state.
+- **NUC HackRF switched marine_vhf → hackrf_uhf_business** (462-468 MHz,
+  23 channels: GMRS + ITIN business). Marine + AIS dropped as primary
+  features (user said optional, only useful as Heimdall DOA calibration
+  target future). Cleared stale serial in profile (was pinned to
+  scanpi1's HackRF, blocked startup).
+- **scanpi1 HackRF custom profile `hackrf_se_ct_vhf`** committed
+  (`6b10705`). Center 157 MHz, 12 Msps sample rate, **14 channels** in
+  one tune covering all SE-CT public safety + paging + Amtrak + NOAA WX:
+  GROTON_FIRE (151.295), QVEC_PAGE (152.0075), ELYME_FIRE (154.0625),
+  INTCITY_FA (154.265), VFIRE-21/22/23/24 (154.28-.325), STON_FIRE
+  (155.775), LM_HOSP_PAGE (158.460), NORWICH_PD (158.850),
+  MONTVILLE_FIRE (159.3525), AMTRAK_NEC (160.920),
+  NOAA_WX_KHB47 (162.550).
+- **Watchlist expanded 12→23 entries** with SE-CT-specific dispatch
+  keywords: structure_fire, working_fire, all_hands, mva_injury,
+  ems_critical (cardiac arrest, STEMI, stroke alert),
+  police_pursuit, weather_severe, town-specific fire calls,
+  amtrak_emergency. Pushed to scanpi1 + NUC, both restarted.
+- **trunk-recorder source build IN PROGRESS** on NUC (`/home/t4/trunk-recorder`).
+  apt deps installed (cmake, gnuradio-dev, gr-osmosdr, boost, fftw, etc.),
+  cmake configured, make running. Next session: config CSWN Troop E + K
+  control channels, point at USRP, replace narrow OP25 with wideband
+  multi-system continuous capture.
+
+**Notable confirmations / corrections:**
+- KrakenSDR is **NOT on scanpi1** — user tried it there, moved to a
+  separate machine called "thor" (not in current tailnet). Disabled
+  orphan `kraken-watchdog.service` on scanpi1. Heimdall integration
+  parked until user joins thor to the tailnet or shares creds.
+- scanpi2 (dad's pi) went **offline ~3h before this session**. Tailscale
+  status shows `tx>0 rx=0` (uplink lost mid-session). Cannot wake
+  remotely. Federation reduced to 2-node (scanpi1 + NUC).
+- scanpi1's RTL device is **RTL-SDR.com Blog V4** (SN 00000001), not a
+  generic NESDR. Already has bias-tee + HF direct-sample built in — no
+  need to buy a v3/v4 separately for HF or Inmarsat use.
+- trunk-recorder is **not in apt** — must build from source. ~1hr compile.
+
 **Recent shipped (late evening 2026-05-24 — drive-home pass 2):**
 - **Tailscale labels renamed** to match real hostnames: `scanpi`→`scanpi1`,
   `scanpi-1`→`scanpi2`, `t4-nuc11tnfi7`→`nuc`. Via `sudo tailscale set
