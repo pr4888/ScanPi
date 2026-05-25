@@ -54,8 +54,10 @@ async function loadNav(){
   const here = window.location.pathname;
   const nav = document.getElementById("nav");
   const dashClass = here === "/" ? "active" : "";
+  const tunerClass = here === "/tuner" ? "active" : "";
   const settingsClass = here === "/settings" ? "active" : "";
   nav.innerHTML = '<a href="/" class="'+dashClass+'">dashboard</a>' +
+    '<a href="/tuner" class="'+tunerClass+'">tuner</a>' +
     data.tools.map(t => {
       const active = here.startsWith("/tools/"+t.id);
       return '<a href="/tools/'+t.id+'/" class="'+(active?"active":"")+'">'+t.name+'</a>';
@@ -65,6 +67,382 @@ async function loadNav(){
 loadNav();
 </script>
 </body></html>"""
+
+
+TUNER_BODY = r"""
+<style>
+  .tuner-shell { display:grid; grid-template-columns: 260px 1fr 320px; gap:14px; height: calc(100vh - 150px); }
+  .tuner-col { background: var(--bg-panel); border:1px solid var(--border); padding:10px; overflow-y:auto; }
+  .tuner-col h3 { margin:0 0 8px; color:var(--amber); font-size:11px; letter-spacing:2px; text-transform:uppercase; }
+  .source-btn { display:block; width:100%; text-align:left; padding:6px 8px; margin-bottom:4px; background:var(--bg); border:1px solid var(--border); color:var(--green); cursor:pointer; font-family:inherit; font-size:11px; }
+  .source-btn:hover { color:var(--green-glow); border-color:var(--green-glow); }
+  .source-btn.active { color:var(--amber); border-color:var(--amber); background:rgba(255,180,71,0.06); }
+  .source-btn .src-meta { display:block; font-size:9px; color:var(--green-dim); margin-top:2px; }
+  .source-tabs { display:flex; gap:4px; margin-bottom:10px; border-bottom:1px solid var(--border); }
+  .source-tabs button { background:transparent; border:none; border-bottom:2px solid transparent; padding:6px 8px; color:var(--green-dim); font-family:inherit; font-size:10px; cursor:pointer; text-transform:uppercase; letter-spacing:1px; }
+  .source-tabs button.active { color:var(--amber); border-color:var(--amber); }
+  .console-display { background:#000; border:2px solid var(--green-deep); padding:18px; margin-bottom:14px; }
+  .console-display .freq { font-family:"Consolas",monospace; font-size:36px; color:var(--green-glow); text-shadow:0 0 10px var(--green-glow); letter-spacing:2px; }
+  .console-display .sub { font-size:11px; color:var(--amber); letter-spacing:2px; margin-top:6px; }
+  .console-display .meta { font-size:10px; color:var(--green-dim); margin-top:8px; line-height:1.5; }
+  .vu-meter { display:flex; gap:2px; height:18px; margin-top:8px; }
+  .vu-meter .bar { flex:1; background:var(--bg); border:1px solid var(--border); }
+  .vu-meter .bar.on1 { background:var(--green-deep); }
+  .vu-meter .bar.on2 { background:var(--green); }
+  .vu-meter .bar.on3 { background:var(--amber); }
+  .vu-meter .bar.on4 { background:#ff5e5e; }
+  .player-controls { display:grid; grid-template-columns: 1fr 1fr; gap:14px; }
+  .control-group { padding:8px; border:1px solid var(--border); background:var(--bg); }
+  .control-group label { display:block; font-size:9px; letter-spacing:2px; color:var(--amber-dim); text-transform:uppercase; margin-bottom:5px; }
+  .control-group input[type="range"] { width:100%; }
+  .control-group .val { font-size:11px; color:var(--green); margin-left:6px; }
+  .control-group .btn-row { display:flex; gap:6px; }
+  .control-group button { flex:1; background:var(--bg-panel); border:1px solid var(--border); color:var(--green); padding:6px; cursor:pointer; font-family:inherit; font-size:11px; }
+  .control-group button.on { color:var(--amber); border-color:var(--amber); background:rgba(255,180,71,0.08); }
+  .event-row { padding:6px 4px; border-bottom:1px dashed var(--border); cursor:pointer; font-size:11px; }
+  .event-row:hover { background:rgba(0,255,102,0.06); }
+  .event-row .ts { color:var(--amber); font-size:9px; }
+  .event-row .label { color:var(--green); display:block; }
+  .event-row .tx { color:var(--green-dim); font-size:10px; font-style:italic; }
+</style>
+
+<div class="tuner-shell">
+  <!-- LEFT: source picker -->
+  <div class="tuner-col">
+    <h3>Source</h3>
+    <div class="source-tabs">
+      <button data-stab="hackrf" class="active">HackRF</button>
+      <button data-stab="op25">P25 TGs</button>
+      <button data-stab="recent">Recent</button>
+    </div>
+    <div id="source-list">Loading…</div>
+  </div>
+
+  <!-- CENTER: tuner display + player + controls -->
+  <div class="tuner-col">
+    <h3>Tuner</h3>
+    <div class="console-display">
+      <div class="freq" id="td-freq">———.————</div>
+      <div class="sub" id="td-sub">SELECT A SOURCE</div>
+      <div class="meta" id="td-meta">—</div>
+      <div class="vu-meter" id="vu-meter">
+        <div class="bar"></div><div class="bar"></div><div class="bar"></div><div class="bar"></div>
+        <div class="bar"></div><div class="bar"></div><div class="bar"></div><div class="bar"></div>
+        <div class="bar"></div><div class="bar"></div><div class="bar"></div><div class="bar"></div>
+      </div>
+    </div>
+    <audio id="tuner-player" controls style="width:100%;margin-bottom:14px"></audio>
+    <div class="player-controls">
+      <div class="control-group">
+        <label>Gain <span class="val" id="gain-val">2.5x</span></label>
+        <input type="range" id="gain-slider" min="0.5" max="6" step="0.1" value="2.5">
+      </div>
+      <div class="control-group">
+        <label>Speed <span class="val" id="speed-val">1.0x</span></label>
+        <input type="range" id="speed-slider" min="0.5" max="2" step="0.1" value="1.0">
+      </div>
+      <div class="control-group">
+        <label>Bass <span class="val" id="bass-val">0 dB</span></label>
+        <input type="range" id="bass-slider" min="-12" max="12" step="1" value="0">
+      </div>
+      <div class="control-group">
+        <label>Treble <span class="val" id="treble-val">0 dB</span></label>
+        <input type="range" id="treble-slider" min="-12" max="12" step="1" value="0">
+      </div>
+      <div class="control-group">
+        <label>Mode</label>
+        <div class="btn-row">
+          <button id="btn-loop">Loop</button>
+          <button id="btn-autonext" class="on">Auto-next</button>
+          <button id="btn-compress" class="on">Compress</button>
+        </div>
+      </div>
+      <div class="control-group">
+        <label>Preset</label>
+        <div class="btn-row">
+          <button onclick="setPreset('voice')">Voice</button>
+          <button onclick="setPreset('flat')">Flat</button>
+          <button onclick="setPreset('loud')">Loud</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- RIGHT: event log for selected source -->
+  <div class="tuner-col">
+    <h3>Activity <span id="src-name" style="float:right;color:var(--green-dim);font-size:9px"></span></h3>
+    <div id="event-list">Pick a source on the left.</div>
+  </div>
+</div>
+
+<script>
+let TUNER_STATE = {
+  tab: "hackrf",
+  source: null,        // {kind, label, freq_hz, host, channel}
+  loop: false,
+  autonext: true,
+  compress: true,
+  gain: 2.5,
+  speed: 1.0,
+  bass: 0,
+  treble: 0,
+};
+let _audioCtx, _srcNode, _gainNode, _bassNode, _trebleNode, _compressorNode;
+
+function _ensureAudioGraph() {
+  if (_audioCtx) return;
+  const el = document.getElementById("tuner-player");
+  _audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  _srcNode = _audioCtx.createMediaElementSource(el);
+  _bassNode = _audioCtx.createBiquadFilter();
+  _bassNode.type = "lowshelf";
+  _bassNode.frequency.value = 200;
+  _trebleNode = _audioCtx.createBiquadFilter();
+  _trebleNode.type = "highshelf";
+  _trebleNode.frequency.value = 3000;
+  _compressorNode = _audioCtx.createDynamicsCompressor();
+  _compressorNode.threshold.value = -24;
+  _compressorNode.knee.value = 30;
+  _compressorNode.ratio.value = 8;
+  _compressorNode.attack.value = 0.005;
+  _compressorNode.release.value = 0.1;
+  _gainNode = _audioCtx.createGain();
+  _srcNode.connect(_bassNode).connect(_trebleNode).connect(_compressorNode).connect(_gainNode).connect(_audioCtx.destination);
+  _applyControls();
+}
+function _applyControls() {
+  if (_gainNode) _gainNode.gain.value = TUNER_STATE.gain;
+  if (_bassNode) _bassNode.gain.value = TUNER_STATE.bass;
+  if (_trebleNode) _trebleNode.gain.value = TUNER_STATE.treble;
+  if (_compressorNode) {
+    _compressorNode.ratio.value = TUNER_STATE.compress ? 8 : 1;
+    _compressorNode.threshold.value = TUNER_STATE.compress ? -24 : 0;
+  }
+  document.getElementById("tuner-player").playbackRate = TUNER_STATE.speed;
+  document.getElementById("tuner-player").loop = TUNER_STATE.loop;
+  document.getElementById("gain-val").textContent = TUNER_STATE.gain.toFixed(1) + "x";
+  document.getElementById("speed-val").textContent = TUNER_STATE.speed.toFixed(1) + "x";
+  document.getElementById("bass-val").textContent = TUNER_STATE.bass + " dB";
+  document.getElementById("treble-val").textContent = TUNER_STATE.treble + " dB";
+}
+function setPreset(p) {
+  if (p === "voice") { TUNER_STATE.gain=3.0; TUNER_STATE.bass=-3; TUNER_STATE.treble=+6; TUNER_STATE.compress=true; }
+  if (p === "flat")  { TUNER_STATE.gain=1.0; TUNER_STATE.bass=0;  TUNER_STATE.treble=0;  TUNER_STATE.compress=false; }
+  if (p === "loud")  { TUNER_STATE.gain=5.0; TUNER_STATE.bass=+3; TUNER_STATE.treble=+3; TUNER_STATE.compress=true;  }
+  document.getElementById("gain-slider").value = TUNER_STATE.gain;
+  document.getElementById("bass-slider").value = TUNER_STATE.bass;
+  document.getElementById("treble-slider").value = TUNER_STATE.treble;
+  document.getElementById("btn-compress").classList.toggle("on", TUNER_STATE.compress);
+  _applyControls();
+}
+
+// Wire sliders + buttons
+["gain","speed","bass","treble"].forEach(k => {
+  document.getElementById(k+"-slider").addEventListener("input", e => {
+    TUNER_STATE[k] = parseFloat(e.target.value);
+    _ensureAudioGraph();
+    _applyControls();
+  });
+});
+document.getElementById("btn-loop").addEventListener("click", () => {
+  TUNER_STATE.loop = !TUNER_STATE.loop;
+  document.getElementById("btn-loop").classList.toggle("on", TUNER_STATE.loop);
+  _applyControls();
+});
+document.getElementById("btn-autonext").addEventListener("click", () => {
+  TUNER_STATE.autonext = !TUNER_STATE.autonext;
+  document.getElementById("btn-autonext").classList.toggle("on", TUNER_STATE.autonext);
+});
+document.getElementById("btn-compress").addEventListener("click", () => {
+  TUNER_STATE.compress = !TUNER_STATE.compress;
+  document.getElementById("btn-compress").classList.toggle("on", TUNER_STATE.compress);
+  _ensureAudioGraph();
+  _applyControls();
+});
+
+// Source tabs
+document.querySelectorAll(".source-tabs button").forEach(b => {
+  b.addEventListener("click", () => {
+    document.querySelectorAll(".source-tabs button").forEach(x => x.classList.remove("active"));
+    b.classList.add("active");
+    TUNER_STATE.tab = b.dataset.stab;
+    refreshSources();
+  });
+});
+
+async function refreshSources() {
+  const list = document.getElementById("source-list");
+  list.innerHTML = "Loading…";
+  if (TUNER_STATE.tab === "hackrf") {
+    // Fetch peers + each peer's hackrf channels
+    let peers = [];
+    try { peers = (await fetch("/api/peers").then(r=>r.json())).peers || []; } catch(e){}
+    let selfHost = "?";
+    try { selfHost = (await fetch("/api/health").then(r=>r.json())).host; } catch(e){}
+    // Add self
+    const all = [{host: selfHost, dashboard_url: location.origin, self:true}, ...peers];
+    let html = "";
+    for (const p of all) {
+      try {
+        const base = p.self ? "" : (p.dashboard_url || ("http://"+p.ip+":"+p.port));
+        const r = await fetch(base + "/tools/hackrf/api/channels").then(r=>r.json());
+        if (!r.channels || r.channels.length === 0) continue;
+        html += `<div style="color:var(--amber-dim);font-size:9px;letter-spacing:2px;margin:8px 0 4px">${p.host}</div>`;
+        for (const c of r.channels) {
+          const freqMhz = (c.freq_hz/1e6).toFixed(4);
+          html += `<button class="source-btn" data-kind="hackrf" data-host="${p.host}" data-base="${base}" data-channel="${c.name}" data-freq="${c.freq_hz}">
+            <span>${c.name}</span>
+            <span class="src-meta">${freqMhz} MHz · RSSI ${c.last_rssi||"?"}</span>
+          </button>`;
+        }
+      } catch(e) {}
+    }
+    list.innerHTML = html || '<div style="color:var(--green-dim);font-size:11px">no HackRF channels available</div>';
+  } else if (TUNER_STATE.tab === "op25") {
+    try {
+      const fr = await fetch("/api/federation/canonical_calls?since_s=3600").then(r=>r.json());
+      const tgs = {};
+      for (const c of (fr.canonical_calls||[])) {
+        const cc = c.canonical_call || {};
+        const k = String(cc.tgid);
+        if (!tgs[k] || cc.start_ts > tgs[k].ts) tgs[k] = {tg:k, name:cc.tg_name, ts:cc.start_ts, hosts:cc.capturing_hosts, count:(tgs[k]?.count||0)+1};
+        else tgs[k].count++;
+      }
+      const sorted = Object.values(tgs).sort((a,b)=>b.count-a.count);
+      list.innerHTML = sorted.length ? sorted.map(t => `<button class="source-btn" data-kind="op25" data-tg="${t.tg}" data-tgname="${t.name}">
+        <span>${t.name}</span>
+        <span class="src-meta">TG ${t.tg} · ${t.count} calls · via ${(t.hosts||[]).join(",")}</span>
+      </button>`).join("") : '<div style="color:var(--green-dim);font-size:11px">no P25 TGs in last hour</div>';
+    } catch(e) { list.innerHTML = "error"; }
+  } else if (TUNER_STATE.tab === "recent") {
+    try {
+      const fr = await fetch("/api/federation/canonical_calls?since_s=600").then(r=>r.json());
+      const calls = (fr.canonical_calls||[]).slice(0, 20);
+      list.innerHTML = calls.length ? calls.map(c => {
+        const cc = c.canonical_call || {};
+        const cap = (c.captures||[])[0] || {};
+        const ago = Math.floor((Date.now()/1000) - (cc.start_ts||0));
+        return `<button class="source-btn" data-kind="call" data-url="${cap.audio_url||""}" data-tg="${cc.tg_name||""}">
+          <span>${cc.tg_name||"?"}</span>
+          <span class="src-meta">${ago}s ago · ${(cc.transcript||"").slice(0,40)}</span>
+        </button>`;
+      }).join("") : '<div style="color:var(--green-dim);font-size:11px">no recent calls</div>';
+    } catch(e) { list.innerHTML = "error"; }
+  }
+  // Wire clicks
+  document.querySelectorAll(".source-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".source-btn").forEach(x => x.classList.remove("active"));
+      btn.classList.add("active");
+      tuneSource(btn.dataset);
+    });
+  });
+}
+
+async function tuneSource(d) {
+  TUNER_STATE.source = d;
+  const player = document.getElementById("tuner-player");
+  if (d.kind === "call") {
+    document.getElementById("td-freq").textContent = (d.tg || "");
+    document.getElementById("td-sub").textContent = "ONE-SHOT PLAYBACK";
+    document.getElementById("td-meta").textContent = "single call";
+    player.src = d.url;
+    _ensureAudioGraph();
+    if (_audioCtx.state === "suspended") _audioCtx.resume();
+    player.play().catch(()=>{});
+    return;
+  }
+  if (d.kind === "op25") {
+    document.getElementById("td-freq").textContent = d.tgname || "";
+    document.getElementById("td-sub").textContent = "TG " + d.tg;
+    document.getElementById("td-meta").textContent = "auto-playing newest call";
+    document.getElementById("src-name").textContent = d.tgname;
+    await refreshEvents();
+  }
+  if (d.kind === "hackrf") {
+    const freqMhz = (parseInt(d.freq)/1e6).toFixed(4);
+    document.getElementById("td-freq").textContent = freqMhz;
+    document.getElementById("td-sub").textContent = "HACKRF " + d.channel;
+    document.getElementById("td-meta").textContent = "via " + d.host;
+    document.getElementById("src-name").textContent = d.channel + " @ " + freqMhz + " MHz";
+    await refreshEvents();
+  }
+}
+
+async function refreshEvents() {
+  const list = document.getElementById("event-list");
+  const d = TUNER_STATE.source;
+  if (!d) return;
+  if (d.kind === "op25") {
+    try {
+      const fr = await fetch("/api/federation/canonical_calls?since_s=3600").then(r=>r.json());
+      const matches = (fr.canonical_calls||[]).filter(c => String((c.canonical_call||{}).tgid) === d.tg).slice(0, 30);
+      list.innerHTML = matches.length ? matches.map(c => {
+        const cc = c.canonical_call || {};
+        const cap = (c.captures||[])[0] || {};
+        const ago = Math.floor((Date.now()/1000) - (cc.start_ts||0));
+        return `<div class="event-row" data-url="${cap.audio_url||""}">
+          <div class="ts">${ago}s ago · via ${(cc.capturing_hosts||[]).join(",")}</div>
+          <div class="label">${cc.tg_name||"?"}</div>
+          <div class="tx">"${(cc.transcript||"").slice(0,80)}"</div>
+        </div>`;
+      }).join("") : '<div style="color:var(--green-dim);font-size:11px">no recent calls for this TG</div>';
+      // Auto-play newest if autonext on
+      const newest = matches[0];
+      if (newest && TUNER_STATE.autonext) {
+        const cap = (newest.captures||[])[0];
+        if (cap && cap.audio_url) {
+          const player = document.getElementById("tuner-player");
+          if (player.src !== cap.audio_url) {
+            player.src = cap.audio_url;
+            _ensureAudioGraph();
+            if (_audioCtx.state === "suspended") _audioCtx.resume();
+            player.play().catch(()=>{});
+          }
+        }
+      }
+    } catch(e) { list.innerHTML = "error"; }
+  } else if (d.kind === "hackrf") {
+    // For HackRF channels we don't have per-channel audio recordings yet;
+    // show RSSI history + the channel's open state
+    try {
+      const r = await fetch((d.base||"") + "/tools/hackrf/api/channels").then(r=>r.json());
+      const ch = (r.channels||[]).find(c => c.name === d.channel);
+      if (ch) {
+        document.getElementById("td-meta").textContent = "via " + d.host + " · RSSI " + ch.last_rssi + " dB" + (ch.open ? " · OPEN" : "");
+        // Render VU from RSSI: -80 → 0, 0 → 12 bars lit
+        const bars = document.querySelectorAll("#vu-meter .bar");
+        const lit = Math.max(0, Math.min(12, Math.round((ch.last_rssi + 80) / 6.7)));
+        bars.forEach((b, i) => {
+          b.className = "bar";
+          if (i < lit) b.classList.add(i < 6 ? "on1" : i < 9 ? "on2" : i < 11 ? "on3" : "on4");
+        });
+        list.innerHTML = `<div style="font-size:11px;line-height:1.6">
+          <div><b>Channel:</b> ${ch.name}</div>
+          <div><b>Freq:</b> ${(ch.freq_hz/1e6).toFixed(4)} MHz</div>
+          <div><b>Squelch:</b> ${ch.squelch_db} dB</div>
+          <div><b>Demod:</b> ${ch.demod}</div>
+          <div><b>BW:</b> ${ch.bw_hz/1000} kHz</div>
+          <div><b>RSSI:</b> ${ch.last_rssi} dB</div>
+          <div><b>Peak:</b> ${ch.peak_rssi} dB</div>
+          <div style="margin-top:10px;color:var(--amber-dim);font-size:10px">Live HackRF audio streaming not yet wired — this panel shows per-channel signal stats. Will surface captured audio when channel opens long enough to record.</div>
+        </div>`;
+      }
+    } catch(e) { list.innerHTML = "error"; }
+  }
+}
+
+// Auto-refresh events every 5s on selected source
+setInterval(() => { if (TUNER_STATE.source) refreshEvents(); }, 5000);
+
+// Auto-next: when audio ends, refresh and let auto-play pick newest
+document.getElementById("tuner-player").addEventListener("ended", () => {
+  if (TUNER_STATE.autonext) refreshEvents();
+});
+
+refreshSources();
+</script>
+"""
 
 
 DASHBOARD_BODY = """
@@ -1976,6 +2354,10 @@ def create_app(registry: ToolRegistry, coordinator: SdrCoordinator) -> FastAPI:
             except Exception:
                 pass
         return {"now": __import__("time").time(), "messages": 0, "aircraft": []}
+
+    @app.get("/tuner", response_class=HTMLResponse)
+    def tuner():
+        return _render_shell("Tuner", TUNER_BODY)
 
     @app.get("/settings", response_class=HTMLResponse)
     def settings():
