@@ -118,6 +118,20 @@
     </span>
   </div>
 
+  <div class="geo-controls" style="background:transparent;border-color:var(--green-deep)">
+    <label style="color:var(--amber-dim)">layers:</label>
+    <label><input type="checkbox" class="layer-toggle" data-layer="streets" checked> Street pins</label>
+    <label><input type="checkbox" class="layer-toggle" data-layer="aircraft" checked> ✈ ADS-B</label>
+    <label><input type="checkbox" class="layer-toggle" data-layer="ships" checked> ⛴ AIS ships</label>
+    <label><input type="checkbox" class="layer-toggle" data-layer="peers" checked> ◉ Peer nodes</label>
+    <label><input type="checkbox" class="layer-toggle" data-layer="coverage"> ▦ ADS-B coverage heat</label>
+    <label><input type="checkbox" class="layer-toggle" data-layer="weather"> ☁ NEXRAD weather</label>
+    <label><input type="checkbox" class="layer-toggle" data-layer="lightning"> ⚡ Lightning</label>
+    <label style="opacity:0.4;cursor:not-allowed" title="needs TDoA multi-node sync (future)"><input type="checkbox" disabled> ◎ RF-located TX</label>
+    <label style="opacity:0.4;cursor:not-allowed" title="needs APRS hardware/decoder (future)"><input type="checkbox" disabled> ⌖ APRS</label>
+    <label style="opacity:0.4;cursor:not-allowed" title="needs LoRa hardware (future)"><input type="checkbox" disabled> ⌬ Meshtastic</label>
+  </div>
+
   <div id="map"></div>
 </main>
 
@@ -145,7 +159,65 @@ L.tileLayer(
 
 const liveLayer = L.layerGroup().addTo(map);
 const histLayer = L.layerGroup();   // not added by default
-const aircraftLayer = L.layerGroup().addTo(map);   // always on, cross-node ADS-B
+const aircraftLayer = L.layerGroup().addTo(map);
+const shipsLayer = L.layerGroup().addTo(map);
+const peersLayer = L.layerGroup().addTo(map);
+const coverageLayer = L.layerGroup();   // off by default — heavy
+const weatherLayer = L.tileLayer(
+  'https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/nexrad-n0q-900913/{z}/{x}/{y}.png',
+  {opacity: 0.4, attribution: 'NEXRAD via Iowa State Mesonet', maxZoom: 12}
+);
+const lightningLayer = L.layerGroup();   // populated via blitzortung-style feed; stub
+
+// Layer toggle state (persisted in localStorage)
+const LAYER_KEY = "scanpi.geo.layers.v1";
+const LAYER_MAP = {
+  streets:   liveLayer,        // also controls histLayer per mode
+  aircraft:  aircraftLayer,
+  ships:     shipsLayer,
+  peers:     peersLayer,
+  coverage:  coverageLayer,
+  weather:   weatherLayer,
+  lightning: lightningLayer,
+};
+function loadLayerState() {
+  try { return JSON.parse(localStorage.getItem(LAYER_KEY) || "{}") || {}; }
+  catch(e) { return {}; }
+}
+function saveLayerState(s) {
+  try { localStorage.setItem(LAYER_KEY, JSON.stringify(s)); } catch(e) {}
+}
+function applyLayerToggle(id, on) {
+  const layer = LAYER_MAP[id];
+  if (!layer) return;
+  if (on) { if (!map.hasLayer(layer)) map.addLayer(layer); }
+  else    { if (map.hasLayer(layer)) map.removeLayer(layer); }
+  // streets toggle also controls histLayer if in history mode
+  if (id === "streets" && mode === "history") {
+    if (on) { if (!map.hasLayer(histLayer)) map.addLayer(histLayer); }
+    else    { if (map.hasLayer(histLayer))  map.removeLayer(histLayer); }
+  }
+}
+// Wire checkboxes ↔ map state ↔ localStorage
+document.querySelectorAll('.layer-toggle').forEach(cb => {
+  const id = cb.dataset.layer;
+  const state = loadLayerState();
+  if (id in state) cb.checked = state[id];
+  applyLayerToggle(id, cb.checked);
+  cb.addEventListener('change', () => {
+    const s = loadLayerState();
+    s[id] = cb.checked;
+    saveLayerState(s);
+    applyLayerToggle(id, cb.checked);
+    // Trigger immediate refresh of dynamic layers when turning on
+    if (cb.checked) {
+      if (id === "aircraft") refreshAircraft();
+      if (id === "ships") refreshShips();
+      if (id === "peers") refreshPeers();
+      if (id === "coverage") refreshCoverage();
+    }
+  });
+});
 
 // ---- state -----------------------------------------------------------
 let mode = 'live';
@@ -432,10 +504,156 @@ async function refreshAircraft() {
   }
 }
 
+// ---- AIS ships (cross-node, NUC NESDR #2 decodes via rtl_ais) ----------
+const shipById = new Map();   // mmsi -> {marker, ts}
+function shipIcon(course, color) {
+  const c = (course == null) ? 0 : course;
+  return L.divIcon({
+    html: `<div style="
+      width:14px;height:14px;transform:rotate(${c}deg);
+      display:flex;align-items:center;justify-content:center;
+      font-size:14px;color:${color};
+      text-shadow:0 0 4px ${color},0 0 1px #000;
+      ">⬓</div>`,
+    className: 'ship-icon',
+    iconSize: [14, 14], iconAnchor: [7, 7],
+  });
+}
+async function refreshShips() {
+  if (!map.hasLayer(shipsLayer)) return;
+  let agg;
+  try { agg = await fetch('/api/federation/ships').then(r => r.json()); }
+  catch (e) { return; }
+  const seen = new Set();
+  Object.entries(agg.nodes || {}).forEach(([host, info]) => {
+    const color = colorForNode(host);
+    (info.ships || []).forEach(s => {
+      if (s.lat == null || s.lon == null) return;
+      seen.add(s.mmsi);
+      const name = (s.name || ('MMSI ' + s.mmsi)).trim();
+      const spd = s.speed != null ? s.speed + 'kt' : '';
+      const crs = s.course != null ? Math.round(s.course) + '°' : '';
+      const popup = `
+        <span class="pop-label">⛴ ${escapeHtml(name)}</span>
+        <div class="pop-meta">via <b style="color:${color}">${escapeHtml(host)}</b> · MMSI ${s.mmsi}</div>
+        <div class="pop-meta">${spd} ${crs} · type ${s.ship_type || '?'} ${s.callsign ? '· ' + escapeHtml(s.callsign) : ''}</div>
+      `;
+      const existing = shipById.get(s.mmsi);
+      if (existing) {
+        existing.marker.setLatLng([s.lat, s.lon]);
+        existing.marker.setIcon(shipIcon(s.course, color));
+        existing.marker.setPopupContent(popup);
+        existing.ts = Date.now();
+      } else {
+        const m = L.marker([s.lat, s.lon], {icon: shipIcon(s.course, color)});
+        m.bindPopup(popup);
+        m.addTo(shipsLayer);
+        shipById.set(s.mmsi, {marker: m, ts: Date.now()});
+      }
+    });
+  });
+  for (const [mmsi, entry] of shipById.entries()) {
+    if (!seen.has(mmsi)) {
+      shipsLayer.removeLayer(entry.marker);
+      shipById.delete(mmsi);
+    }
+  }
+}
+
+// ---- Peer node locations (each scanpi as a scanner pin) ---------------
+const peerById = new Map();
+function peerIcon(color, online) {
+  const ring = online ? '#1aff7a' : '#664';
+  return L.divIcon({
+    html: `<div style="
+      width:22px;height:22px;border-radius:50%;
+      background:${color};border:3px solid ${ring};
+      box-shadow:0 0 10px ${color};
+      display:flex;align-items:center;justify-content:center;
+      color:#000;font-weight:bold;font-size:12px;
+      ">◉</div>`,
+    className: 'peer-icon',
+    iconSize: [22, 22], iconAnchor: [11, 11],
+  });
+}
+async function refreshPeers() {
+  if (!map.hasLayer(peersLayer)) return;
+  let geo;
+  try { geo = await fetch('/api/federation/peers_geo').then(r => r.json()); }
+  catch (e) { return; }
+  const seen = new Set();
+  const now = Date.now()/1000;
+  (geo.nodes || []).forEach(p => {
+    if (p.lat == null || p.lon == null) return;
+    seen.add(p.host);
+    const color = colorForNode(p.host);
+    const age = now - (p.last_seen || now);
+    const online = p.self || age < 60;
+    const tools = (p.tools || []).join(', ') || '?';
+    const popup = `
+      <span class="pop-label">◉ ${escapeHtml(p.host)} ${p.self ? '(this node)' : ''}</span>
+      <div class="pop-meta">${online ? '<b style="color:#1aff7a">ONLINE</b>' : '<b style="color:#c80">offline</b>'} · ${p.ip || '?'}:${p.port || '?'}</div>
+      <div class="pop-meta">tools: ${escapeHtml(tools)}</div>
+      ${p.dashboard_url ? `<div style="margin-top:4px"><a href="${p.dashboard_url}" target="_blank" style="color:var(--amber)">open dashboard →</a></div>` : ''}
+    `;
+    const existing = peerById.get(p.host);
+    if (existing) {
+      existing.marker.setLatLng([p.lat, p.lon]);
+      existing.marker.setIcon(peerIcon(color, online));
+      existing.marker.setPopupContent(popup);
+    } else {
+      const m = L.marker([p.lat, p.lon], {icon: peerIcon(color, online), zIndexOffset: 1000});
+      m.bindPopup(popup);
+      m.addTo(peersLayer);
+      peerById.set(p.host, {marker: m});
+    }
+  });
+  for (const [host, entry] of peerById.entries()) {
+    if (!seen.has(host)) {
+      peersLayer.removeLayer(entry.marker);
+      peerById.delete(host);
+    }
+  }
+}
+
+// ---- Coverage heatmap (per-peer RSSI density of recent ADS-B msgs) ----
+// Each cell is a faint colored circle at an aircraft position; the source
+// node determines the color, so areas with overlapping coverage show as
+// blended hot zones. Decays as positions update.
+const coverageMarkers = new Map();
+async function refreshCoverage() {
+  if (!map.hasLayer(coverageLayer)) return;
+  let agg;
+  try { agg = await fetch('/api/federation/aircraft').then(r => r.json()); }
+  catch (e) { return; }
+  // Clear and re-render — coverage is a snapshot, not tracked
+  coverageLayer.clearLayers();
+  Object.entries(agg.nodes || {}).forEach(([host, info]) => {
+    const color = colorForNode(host);
+    (info.aircraft || []).forEach(a => {
+      if (a.lat == null || a.lon == null) return;
+      const rssi = a.rssi != null ? a.rssi : -25;
+      // Stronger signal = larger radius. rssi ~ -10 (close) to -30 (far)
+      const radius = Math.max(800, Math.min(8000, (rssi + 35) * 600));
+      L.circle([a.lat, a.lon], {
+        radius: radius,
+        color: color, weight: 1, opacity: 0.35,
+        fillColor: color, fillOpacity: 0.08,
+      }).addTo(coverageLayer);
+    });
+  });
+}
+
 setMode('live');
 refreshHealth();
 refreshAircraft();
+refreshShips();
+refreshPeers();
+refreshCoverage();
 setInterval(refreshHealth, 60000);
 setInterval(refreshAircraft, 6000);
+setInterval(refreshShips, 8000);
+setInterval(refreshPeers, 30000);
+setInterval(refreshCoverage, 15000);
 </script>
 </body></html>

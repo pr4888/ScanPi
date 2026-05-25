@@ -2024,6 +2024,125 @@ def create_app(registry: ToolRegistry, coordinator: SdrCoordinator) -> FastAPI:
             "stats": c.stats(),
         }
 
+    @app.get("/api/federation/ships")
+    def federation_ships():
+        """Aggregate AIS ship positions across self + peers. Reads
+        /run/ais/ships.json on each node (written by ais-aggregator service
+        when rtl_ais is running)."""
+        import socket as _socket
+        import urllib.request as _ur
+        import urllib.error as _ue
+        import json as _json
+        self_host = _socket.gethostname().split(".", 1)[0]
+        results: dict = {}
+        try:
+            with open("/run/ais/ships.json", "rb") as fh:
+                data = _json.loads(fh.read())
+            results[self_host] = {"count": data.get("ship_count", 0),
+                                   "ships": data.get("ships", [])[:100],
+                                   "error": None}
+        except Exception as e:
+            results[self_host] = {"count": 0, "ships": [], "error": str(e)[:80]}
+        try:
+            peers = federation_discovery.list_peers()
+        except Exception:
+            peers = []
+        for p in peers:
+            host = getattr(p, "host", "?")
+            ip = getattr(p, "ip", None)
+            port = getattr(p, "port", 8080)
+            if not ip:
+                continue
+            url = f"http://{ip}:{port}/api/ships"
+            try:
+                req = _ur.Request(url, headers={"User-Agent": "scanpi-fed-ships/1"})
+                with _ur.urlopen(req, timeout=4) as resp:
+                    body = _json.loads(resp.read())
+                results[host] = {"count": body.get("ship_count", 0),
+                                  "ships": body.get("ships", [])[:100],
+                                  "error": None}
+            except (_ue.URLError, OSError, ValueError) as e:
+                results[host] = {"count": 0, "ships": [], "error": str(e)[:80]}
+        total = sum(r["count"] for r in results.values())
+        return {"nodes": results, "total_ships": total, "node_count": len(results)}
+
+    @app.get("/api/ships")
+    def own_ships():
+        """Local ship list from /run/ais/ships.json (rtl_ais + aggregator)."""
+        import json as _json
+        try:
+            with open("/run/ais/ships.json", "rb") as fh:
+                return _json.loads(fh.read())
+        except Exception:
+            return {"now": 0, "ship_count": 0, "ships": []}
+
+    @app.get("/api/federation/peers_geo")
+    def federation_peers_geo():
+        """Each node's geographic location for map plotting. Lat/lon comes
+        from the geo profile's default_center on each node (each pi knows
+        where it is via its own config). Self is included with self=true."""
+        import socket as _socket
+        import urllib.request as _ur
+        import urllib.error as _ue
+        import json as _json
+        from .profile import get as _pget
+        self_host = _socket.gethostname().split(".", 1)[0]
+        center = _pget("geo.default_center", [None, None]) or [None, None]
+        tools = [t.id for t in registry.all()]
+        results = [{
+            "host": self_host,
+            "self": True,
+            "lat": center[0] if len(center) > 0 else None,
+            "lon": center[1] if len(center) > 1 else None,
+            "ip": "127.0.0.1",
+            "port": 8080,
+            "tools": tools,
+            "dashboard_url": f"http://{self_host}.local/",
+            "last_seen": __import__("time").time(),
+        }]
+        try:
+            peers = federation_discovery.list_peers()
+        except Exception:
+            peers = []
+        for p in peers:
+            host = getattr(p, "host", "?")
+            ip = getattr(p, "ip", None)
+            port = getattr(p, "port", 8080)
+            lat = lon = None
+            if ip:
+                try:
+                    req = _ur.Request(f"http://{ip}:{port}/api/location",
+                                      headers={"User-Agent": "scanpi-fed-geo/1"})
+                    with _ur.urlopen(req, timeout=3) as resp:
+                        loc = _json.loads(resp.read())
+                    lat = loc.get("lat")
+                    lon = loc.get("lon")
+                except Exception:
+                    pass
+            results.append({
+                "host": host,
+                "self": False,
+                "lat": lat,
+                "lon": lon,
+                "ip": ip,
+                "port": port,
+                "tools": getattr(p, "tools", []) or [],
+                "dashboard_url": getattr(p, "dashboard_url", None),
+                "last_seen": getattr(p, "last_seen", 0),
+            })
+        return {"nodes": results, "count": len(results)}
+
+    @app.get("/api/location")
+    def own_location():
+        """This node's geographic location from profile. Used by peers'
+        federation_peers_geo to plot us on their maps."""
+        from .profile import get as _pget
+        center = _pget("geo.default_center", [None, None]) or [None, None]
+        return {
+            "lat": center[0] if len(center) > 0 else None,
+            "lon": center[1] if len(center) > 1 else None,
+        }
+
     @app.get("/api/federation/aircraft")
     def federation_aircraft():
         """Aggregate ADS-B aircraft across self + all federation peers.
