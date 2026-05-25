@@ -2024,6 +2024,55 @@ def create_app(registry: ToolRegistry, coordinator: SdrCoordinator) -> FastAPI:
             "stats": c.stats(),
         }
 
+    @app.get("/api/devices")
+    def own_devices():
+        """Local rtl_433-decoded consumer devices (TPMS, weather, etc.).
+        Each scanpi running rtl_433 maintains /run/rtl433/devices.json."""
+        import json as _json
+        try:
+            with open("/run/rtl433/devices.json", "rb") as fh:
+                return _json.loads(fh.read())
+        except Exception:
+            return {"now": 0, "device_count": 0, "devices": []}
+
+    @app.get("/api/federation/devices")
+    def federation_devices():
+        """Aggregate rtl_433 device sightings across self + peers. Each device
+        record carries its source_host so the map can color by which scanpi heard it."""
+        import socket as _socket
+        import urllib.request as _ur
+        import urllib.error as _ue
+        import json as _json
+        self_host = _socket.gethostname().split(".", 1)[0]
+        results: dict = {}
+        try:
+            local = own_devices()
+            results[self_host] = {"count": local.get("device_count", 0),
+                                   "devices": local.get("devices", [])}
+        except Exception:
+            results[self_host] = {"count": 0, "devices": []}
+        try:
+            peers = federation_discovery.list_peers()
+        except Exception:
+            peers = []
+        for p in peers:
+            host = getattr(p, "host", "?")
+            ip = getattr(p, "ip", None)
+            port = getattr(p, "port", 8080)
+            if not ip:
+                continue
+            try:
+                req = _ur.Request(f"http://{ip}:{port}/api/devices",
+                                  headers={"User-Agent": "scanpi-fed-devices/1"})
+                with _ur.urlopen(req, timeout=4) as resp:
+                    body = _json.loads(resp.read())
+                results[host] = {"count": body.get("device_count", 0),
+                                  "devices": body.get("devices", [])}
+            except (_ue.URLError, OSError, ValueError):
+                results[host] = {"count": 0, "devices": []}
+        total = sum(r["count"] for r in results.values())
+        return {"nodes": results, "total_devices": total, "node_count": len(results)}
+
     @app.get("/api/meshtastic")
     def own_meshtastic():
         """Local Meshtastic nodes seen via the RAK4631 USB bridge.

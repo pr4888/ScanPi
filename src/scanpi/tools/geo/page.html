@@ -125,6 +125,7 @@
     <label><input type="checkbox" class="layer-toggle" data-layer="ships" checked> ⛴ AIS ships</label>
     <label><input type="checkbox" class="layer-toggle" data-layer="peers" checked> ◉ Peer nodes</label>
     <label title="Heatmap of all RF activity the fleet hears — color by frequency (low=cool, high=hot), opacity by combined RSSI"><input type="checkbox" class="layer-toggle" data-layer="rfheat"> ▦ RF heatmap (all bands)</label>
+    <label title="rtl_433 consumer devices decoded — TPMS, weather stations, garage doors. Clusters at each scanpi's location."><input type="checkbox" class="layer-toggle" data-layer="devices"> 🌡 Consumer devices (rtl_433)</label>
     <label><input type="checkbox" class="layer-toggle" data-layer="weather"> ☁ NEXRAD weather</label>
     <label><input type="checkbox" class="layer-toggle" data-layer="lightning"> ⚡ Lightning</label>
     <label style="opacity:0.4;cursor:not-allowed" title="needs TDoA multi-node sync (future)"><input type="checkbox" disabled> ◎ RF-located TX</label>
@@ -172,6 +173,7 @@ const weatherLayer = L.tileLayer(
 );
 const lightningLayer = L.layerGroup();   // populated via blitzortung-style feed; stub
 const meshLayer = L.layerGroup().addTo(map);   // LoRa Meshtastic nodes
+const devicesLayer = L.layerGroup();   // rtl_433 consumer devices (off by default)
 
 // Layer toggle state (persisted in localStorage)
 const LAYER_KEY = "scanpi.geo.layers.v1";
@@ -184,6 +186,7 @@ const LAYER_MAP = {
   weather:   weatherLayer,
   lightning: lightningLayer,
   mesh:      meshLayer,
+  devices:   devicesLayer,
 };
 function loadLayerState() {
   try { return JSON.parse(localStorage.getItem(LAYER_KEY) || "{}") || {}; }
@@ -220,6 +223,7 @@ document.querySelectorAll('.layer-toggle').forEach(cb => {
       if (id === "peers")    refreshPeers();
       if (id === "rfheat")   refreshRFHeat();
       if (id === "mesh")     refreshMesh();
+      if (id === "devices")  refreshDevices();
     }
   });
 });
@@ -718,6 +722,76 @@ async function refreshMesh() {
   }
 }
 
+// ---- rtl_433 consumer devices — cluster pin per scanpi receiver site ---
+// Most rtl_433 devices broadcast no position, so we show ONE pin per scanpi
+// node that's running rtl_433, with the device count + recent list in popup.
+const devicesByHost = new Map();
+function devicesIcon(color, count) {
+  return L.divIcon({
+    html: `<div style="
+      width:36px;height:36px;border-radius:50%;
+      background:${color};opacity:0.7;
+      display:flex;align-items:center;justify-content:center;
+      color:#000;font-weight:bold;font-size:12px;
+      border:2px solid #000;
+      box-shadow:0 0 8px ${color};
+      ">🌡${count}</div>`,
+    className: 'dev-icon',
+    iconSize: [36, 36], iconAnchor: [18, 18],
+  });
+}
+async function refreshDevices() {
+  if (!map.hasLayer(devicesLayer)) return;
+  // Need each host's lat/lon — reuse peers data
+  let peerGeo = {};
+  try {
+    const pg = await fetch('/api/federation/peers_geo').then(r => r.json());
+    (pg.nodes || []).forEach(p => { peerGeo[p.host] = {lat: p.lat, lon: p.lon}; });
+  } catch (e) {}
+  let agg;
+  try { agg = await fetch('/api/federation/devices').then(r => r.json()); }
+  catch (e) { return; }
+  const seen = new Set();
+  Object.entries(agg.nodes || {}).forEach(([host, info]) => {
+    const loc = peerGeo[host];
+    if (!loc || loc.lat == null || loc.lon == null) return;
+    const count = info.count || 0;
+    if (count === 0) return;   // skip empty receivers
+    seen.add(host);
+    const color = colorForNode(host);
+    const devList = (info.devices || []).slice(0, 10).map(d => {
+      const fields = [];
+      if (d.temperature_C != null) fields.push(d.temperature_C+'°C');
+      if (d.humidity != null) fields.push(d.humidity+'%RH');
+      if (d.battery_ok != null) fields.push('batt '+(d.battery_ok?'OK':'LOW'));
+      if (d.pressure_kPa != null) fields.push(d.pressure_kPa+'kPa');
+      const detail = fields.length ? ' — ' + fields.join(', ') : '';
+      return `<div style="font-size:10px;border-bottom:1px dashed var(--border);padding:2px 0">${escapeHtml(d.model||'?')} #${escapeHtml(String(d.id||'?'))}${detail}</div>`;
+    }).join('');
+    const popup = `
+      <span class="pop-label">🌡 ${count} consumer devices heard near ${escapeHtml(host)}</span>
+      <div class="pop-meta">decoded by rtl_433 (433/915 MHz)</div>
+      <div style="max-height:200px;overflow-y:auto;margin-top:6px">${devList}</div>
+    `;
+    const existing = devicesByHost.get(host);
+    if (existing) {
+      existing.marker.setIcon(devicesIcon(color, count));
+      existing.marker.setPopupContent(popup);
+    } else {
+      const m = L.marker([loc.lat, loc.lon], {icon: devicesIcon(color, count)});
+      m.bindPopup(popup);
+      m.addTo(devicesLayer);
+      devicesByHost.set(host, {marker: m});
+    }
+  });
+  for (const [host, entry] of devicesByHost.entries()) {
+    if (!seen.has(host)) {
+      devicesLayer.removeLayer(entry.marker);
+      devicesByHost.delete(host);
+    }
+  }
+}
+
 setMode('live');
 refreshHealth();
 refreshAircraft();
@@ -725,11 +799,13 @@ refreshShips();
 refreshPeers();
 refreshRFHeat();
 refreshMesh();
+refreshDevices();
 setInterval(refreshHealth, 60000);
 setInterval(refreshAircraft, 6000);
 setInterval(refreshShips, 8000);
 setInterval(refreshPeers, 30000);
 setInterval(refreshRFHeat, 8000);
 setInterval(refreshMesh, 30000);
+setInterval(refreshDevices, 30000);
 </script>
 </body></html>
