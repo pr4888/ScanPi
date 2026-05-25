@@ -92,15 +92,20 @@ def create_app(cfg: ScanConfig, db: ScanPiDB, scanner=None, surveyor=None,
         if not filepath.exists():
             raise HTTPException(404, "Audio file not found")
 
-        # Upsample 8kHz to 48kHz for browser compatibility
+        # Upsample 8kHz to 48kHz + apply dynamic loudness normalization +
+        # static volume boost. User said v3 chain was too quiet; v4 adds
+        # dynaudnorm for adaptive per-window loudness.
         import subprocess, tempfile
-        upsampled = filepath.with_suffix(".48k.wav")
+        upsampled = filepath.with_suffix(".v4.48k.wav")
         if not upsampled.exists():
             try:
                 subprocess.run([
                     "ffmpeg", "-y", "-i", str(filepath),
                     "-ar", "48000", "-ac", "1",
-                    "-af", "volume=3,highpass=f=200,lowpass=f=3400",
+                    "-af",
+                    "highpass=f=200,lowpass=f=3400,"
+                    "dynaudnorm=f=300:g=15:p=0.95,"
+                    "volume=2.5",
                     str(upsampled),
                 ], capture_output=True, timeout=10)
             except Exception:

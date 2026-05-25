@@ -42,6 +42,10 @@ SHELL_HTML = """<!DOCTYPE html>
  <h1><span class="live-dot"></span>ScanPi</h1>
  <nav id="nav"></nav>
 </header>
+<div id="live-ticker" style="background:var(--bg-panel);border-top:1px solid var(--green-deep);border-bottom:1px solid var(--green-deep);padding:6px 12px;font-family:ui-monospace,monospace;font-size:11px;color:var(--green-dim);display:flex;align-items:center;gap:14px;overflow:hidden;white-space:nowrap">
+  <span style="color:var(--amber);font-size:9px;letter-spacing:2px;text-transform:uppercase;flex-shrink:0">LIVE</span>
+  <span id="ticker-content" style="overflow:hidden;text-overflow:ellipsis;flex:1;transition:color 0.4s ease,background 0.4s ease;padding:2px 6px">— waiting for activity —</span>
+</div>
 <main id="main">__BODY__</main>
 <script>
 async function loadNav(){
@@ -385,6 +389,44 @@ document.addEventListener("click", e => {
     drawer.classList.remove("open");
   }
 });
+
+// ── Live ticker — surfaces every new transcript / alert prominently ───
+let _lastTickerKey = null;
+async function renderTicker(){
+  const el = document.getElementById("ticker-content");
+  if (!el) return;
+  try {
+    const tools = await fetch("/api/tools").then(r=>r.json());
+    let bestPreview = null, bestSeverity = "low";
+    for (const t of tools.tools || []) {
+      const s = t.summary || {};
+      if (s.preview && s.last_activity_ts) {
+        if (!bestPreview || s.last_activity_ts > bestPreview.ts) {
+          bestPreview = {
+            ts: s.last_activity_ts,
+            text: s.preview,
+            tg: s.preview_tg || s.top_tg_name || t.name,
+            tool: t.id,
+          };
+        }
+      }
+    }
+    if (!bestPreview) return;
+    const key = `${bestPreview.tool}:${bestPreview.ts}:${bestPreview.text}`;
+    if (key === _lastTickerKey) return;
+    _lastTickerKey = key;
+    const ago = Math.max(0, Math.floor((Date.now()/1000 - bestPreview.ts)));
+    el.innerHTML =
+      `<span style="color:var(--amber);font-size:9px;margin-right:6px">[${ago}s ago]</span>`
+      + `<strong style="color:var(--green-glow)">${bestPreview.tg}</strong>`
+      + ` <span style="color:var(--green)">— "${bestPreview.text}"</span>`;
+    // Flash: brief background color change
+    el.style.background = "rgba(0,255,102,0.18)";
+    setTimeout(() => { el.style.background = ""; }, 800);
+  } catch (e) {}
+}
+setInterval(renderTicker, 4000);
+renderTicker();
 
 // ── Peer-links panel — direct dashboard links to every other scanpi node
 async function renderPeerLinks(){

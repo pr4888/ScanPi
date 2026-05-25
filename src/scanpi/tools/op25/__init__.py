@@ -675,21 +675,17 @@ class OP25Tool(Tool):
             # only handle >=16kHz, and 8kHz comes through tinny / distorted.
             # Transcode to 48kHz mono on first request; cache alongside.
             #
-            # Chain (.v3 — backed off from .v2 which used loudnorm+acompressor
-            # and produced audible "clip then restart" artifacts on short
-            # clips because the true-peak limiter slammed transients):
-            #   - soxr resampler for clean 8k→48k upsample
-            #   - 200-3400 Hz bandpass (classic telephone band — matches
-            #     the IMBE codec's actual modeled range without clipping
-            #     real voice content)
-            #   - volume=2.0 — gentle boost (vs original .v1 chain's 3.0,
-            #     which still let true peaks brush 0 dBFS)
-            # No compressor, no loudnorm. They smooth call-to-call loudness
-            # but introduce pumping / start-clipping on sub-2-second calls.
-            # Cache filename is .v3 so older .48k.wav and .v2.48k.wav caches
-            # don't get served stale.
+            # Chain v4 — user reported "sound is quiet" on v3. Adding dynaudnorm
+            # for adaptive per-window loudness boost (way gentler than loudnorm,
+            # no slamming transients on short clips), plus higher static volume.
+            #   - soxr 8k→48k for clean browser playback
+            #   - 200-3400 Hz bandpass (telephone band matches IMBE model)
+            #   - dynaudnorm: 300ms window, max gain 15x, 95% peak target
+            #     (gentle per-window normalize without compressor pumping)
+            #   - volume=2.5 (static boost on top of dynaudnorm)
+            # Cache filename .v4 so old .v3 and earlier don't serve stale.
             src = Path(row["clip_path"])
-            upsampled = src.with_suffix(".v3.48k.wav")
+            upsampled = src.with_suffix(".v4.48k.wav")
             if not upsampled.exists():
                 try:
                     import subprocess
@@ -698,12 +694,13 @@ class OP25Tool(Tool):
                         "-af",
                         "aresample=48000:resampler=soxr:precision=28,"
                         "highpass=f=200,lowpass=f=3400,"
-                        "volume=2.0",
+                        "dynaudnorm=f=300:g=15:p=0.95,"
+                        "volume=2.5",
                         "-ar", "48000", "-c:a", "pcm_s16le",
                         str(upsampled),
                     ], capture_output=True, timeout=10)
                 except Exception:
-                    pass  # fall through to original if ffmpeg missing
+                    pass
             served = upsampled if upsampled.exists() else src
             return _serve_file_with_range(str(served), "audio/wav", request)
 
