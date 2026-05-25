@@ -1,0 +1,144 @@
+# SE Connecticut wide VHF — Groton/Montville area. Single HackRF tune
+# covers 150.5-162.5 MHz catching all local emergency + paging + NOAA WX
+# + Amtrak NEC in one pass. Sample rate bumped to 12 Msps for span.
+
+[sdr]
+id          = "hackrf_se_ct_vhf"
+driver      = "hackrf"
+serial      = ""
+center_hz   = 157_000_000
+sample_rate = 12_000_000
+gain        = "lna=24,vga=20,amp=0"
+front_end   = "wideband VHF 150-165 MHz"
+
+[channelizer]
+type            = "pfb"
+num_chans       = 32
+channel_bw_hz   = 375_000
+attenuation_db  = 80.0
+
+[[channels]]
+name       = "GROTON_FIRE"
+freq_hz    = 151_295_000
+demod      = "nfm"
+bw_hz      = 16_000
+squelch_db = -25
+deemph_us  = 750
+notes      = "Groton Fire dispatch"
+
+[[channels]]
+name       = "QVEC_PAGE"
+freq_hz    = 152_007_500
+demod      = "nfm"
+bw_hz      = 12_500
+squelch_db = -25
+deemph_us  = 75
+notes      = "QVEC paging — POCSAG/FLEX dispatch tone-outs"
+
+[[channels]]
+name       = "ELYME_FIRE"
+freq_hz    = 154_062_500
+demod      = "nfm"
+bw_hz      = 16_000
+squelch_db = -25
+deemph_us  = 750
+notes      = "East Lyme Fire"
+
+[[channels]]
+name       = "INTCITY_FA"
+freq_hz    = 154_265_000
+demod      = "nfm"
+bw_hz      = 16_000
+squelch_db = -25
+deemph_us  = 750
+notes      = "Statewide intercity fireground mutual aid"
+
+[[channels]]
+name       = "VFIRE-21"
+freq_hz    = 154_280_000
+demod      = "nfm"
+bw_hz      = 12_500
+squelch_db = -25
+deemph_us  = 750
+notes      = "VFIRE-21 mutual aid"
+
+[[channels]]
+name       = "VFIRE-22"
+freq_hz    = 154_295_000
+demod      = "nfm"
+bw_hz      = 12_500
+squelch_db = -25
+deemph_us  = 750
+notes      = "VFIRE-22 mutual aid"
+
+[[channels]]
+name       = "VFIRE-23"
+freq_hz    = 154_310_000
+demod      = "nfm"
+bw_hz      = 12_500
+squelch_db = -25
+deemph_us  = 750
+notes      = "VFIRE-23 mutual aid"
+
+[[channels]]
+name       = "VFIRE-24"
+freq_hz    = 154_325_000
+demod      = "nfm"
+bw_hz      = 12_500
+squelch_db = -25
+deemph_us  = 750
+notes      = "VFIRE-24 mutual aid"
+
+[[channels]]
+name       = "STON_FIRE"
+freq_hz    = 155_775_000
+demod      = "nfm"
+bw_hz      = 16_000
+squelch_db = -25
+deemph_us  = 750
+notes      = "Stonington Fire / PD"
+
+[[channels]]
+name       = "LM_HOSP_PAGE"
+freq_hz    = 158_460_000
+demod      = "nfm"
+bw_hz      = 12_500
+squelch_db = -25
+deemph_us  = 75
+notes      = "Lawrence + Memorial Hospital paging"
+
+[[channels]]
+name       = "NORWICH_PD"
+freq_hz    = 158_850_000
+demod      = "nfm"
+bw_hz      = 16_000
+squelch_db = -25
+deemph_us  = 750
+notes      = "Norwich PD"
+
+[[channels]]
+name       = "MONTVILLE_FIRE"
+freq_hz    = 159_352_500
+demod      = "nfm"
+bw_hz      = 16_000
+squelch_db = -25
+deemph_us  = 750
+notes      = "Montville Fire dispatch (KHB47 transmitter is nearby in Montville)"
+
+[[channels]]
+name       = "AMTRAK_NEC"
+freq_hz    = 160_920_000
+demod      = "nfm"
+bw_hz      = 16_000
+squelch_db = -25
+deemph_us  = 750
+notes      = "Amtrak NEC road channel (AAR ch 54)"
+
+[[channels]]
+name       = "NOAA_WX_KHB47"
+freq_hz    = 162_550_000
+demod      = "nfm"
+bw_hz      = 16_000
+squelch_db = -22
+deemph_us  = 75
+notes      = "NOAA Weather Radio KHB47 — primary, transmitter in Montville (very strong)"
