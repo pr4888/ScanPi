@@ -16,18 +16,18 @@ slots:
   # post-processing.
   - name: "inmarsat-aero"
     center_hz: 1546000000
-    sample_rate: 2400000
+    sample_rate: 1024000
     duration_min: 240
-    cmd: "rtl_sdr -d 1 -f 1546000000 -s 2400000 -n 0 /var/log/lband/aero-iq.bin"
+    cmd: "rtl_sdr -d 1 -f 1546000000 -s 1024000 -n 0 /var/log/lband/aero-iq.bin"
     note: "IQ capture for later JAERO offline processing"
 
   # Slot 2: Inmarsat STD-C (maritime SafetyNET) at ~1541 MHz
   # Scytale-C or Tdoa-C decoders process this. For now: IQ capture.
   - name: "inmarsat-stdc"
     center_hz: 1541500000
-    sample_rate: 2400000
+    sample_rate: 1024000
     duration_min: 240
-    cmd: "rtl_sdr -d 1 -f 1541500000 -s 2400000 -n 0 /var/log/lband/stdc-iq.bin"
+    cmd: "rtl_sdr -d 1 -f 1541500000 -s 1024000 -n 0 /var/log/lband/stdc-iq.bin"
     note: "IQ capture for later Scytale-C processing"
 
   # Slot 3: Iridium passive sniff at 1626 MHz — REAL DECODER
@@ -36,7 +36,7 @@ slots:
   # offline for human-readable msg dump.
   - name: "iridium"
     center_hz: 1626000000
-    sample_rate: 2400000
+    sample_rate: 1024000
     duration_min: 240
     cmd: "iridium-extractor --rtlsdr-device-index 1 --rtlsdr-center 1626000000 --rtlsdr-sample-rate 2400000 --rtlsdr-gain 50 --multiprocessing-decoder 2 /var/log/lband/iridium-decoded.bits"
     note: "Real Iridium decoder (gr-iridium installed 2026-05-26)"

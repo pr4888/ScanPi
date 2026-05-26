@@ -117,11 +117,34 @@ def run_slot(slot: dict, cfg: dict, mqtt_client) -> None:
     publish_status(mqtt_client, cfg["mqtt_root"], slot, "running")
 
     deadline = time.time() + duration_min * 60
+    restart_count = 0
+    MAX_RESTARTS = 3
     while time.time() < deadline:
         ret = proc.poll()
         if ret is not None:
-            print(f"  slot {name}: decoder exited early (code={ret})", flush=True)
-            break
+            # Decoder died. Try a few restarts before giving up the slot.
+            if restart_count < MAX_RESTARTS:
+                restart_count += 1
+                print(f"  slot {name}: decoder died (code={ret}), restart {restart_count}/{MAX_RESTARTS}",
+                      flush=True)
+                time.sleep(15)   # back off so USB/device gets a moment
+                with logfile.open("a") as lf:
+                    lf.write(f"\n--- {time.ctime()} | restart {restart_count} ---\n")
+                    lf.flush()
+                    proc = subprocess.Popen(
+                        cmd, shell=True, stdout=lf, stderr=subprocess.STDOUT,
+                        preexec_fn=os.setsid,
+                    )
+                continue
+            else:
+                # Give up on this slot but DON'T rotate — wait out the deadline.
+                # This prevents rapid-fire cycling when a decoder is broken.
+                remaining = deadline - time.time()
+                print(f"  slot {name}: decoder failed {MAX_RESTARTS}x — idling rest of slot ({remaining/60:.1f} min)",
+                      flush=True)
+                publish_status(mqtt_client, cfg["mqtt_root"], slot, "failed-idling")
+                time.sleep(max(remaining, 30))
+                return
         time.sleep(5)
 
     # Stop the decoder
