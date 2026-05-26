@@ -21,6 +21,29 @@ All scanpi nodes are autonomous services. **The pi/NUC fleet keeps running regar
 - `http://100.93.25.6:8090/` — NUC via Tailscale IP
 - `http://scanpi2.tailee501.ts.net:8080/` — dad's pi (when back online)
 
+## Late-night session 2026-05-26 (post-workstation-handoff)
+
+After the workstation handoff, more work landed:
+
+- **scanpi1 OP25 fixed** — root cause was the OP25 config (`clmrn_cfg_sdr1.json`) hard-coded the old NESDR's serial `26480630`, but the Blog V4 that's now plugged in is SN `00000001`. Updated to `rtl=0` (index-based). Now decoding CSWN.
+- **NUC NESDR #2 antenna identified** — user clarified it's a "rattlesnake stubby" antenna for **1100+ MHz L-band**, NOT UHF 700-900. Rtl_433 at 433/915 MHz was wrong band entirely.
+- **gr-iridium built from source** on NUC (`/usr/bin/iridium-extractor` ready). Took ~10 min. Iridium decoder now available.
+- **L-band rotator framework shipped** (`ops/lband-rotator/`):
+  - Generic YAML-config rotation orchestrator (`rotator.py`)
+  - Time-slices NESDR #2 across multiple L-band decoders
+  - Default cycle: Inmarsat AERO (4h IQ capture) → STDC (4h IQ capture) → Iridium (4h real decode) → GPS spectrum baseline (1h) → repeat
+  - End-user extensible: edit `/etc/scanpi/lband-rotation.yaml` to add own slots, no code changes
+  - MQTT status publish to `scanpi/nuc/lband/status` for fleet visibility
+  - Restart-resilient: if a decoder dies, idles rest of slot rather than rapid-cycling
+- **rtl_sdr USB stability**: lowered sample rate 2.4M → 1.024M to avoid Library error -5 on NUC NESDR #2. Capture stable.
+- **rtl_433 (433 MHz) disabled** since antenna is wrong band. Re-enable if user adds proper 433/915 antenna.
+
+**E4000 tuner upper range confirmed via rtl_sdr sweep:**
+- 1090 MHz ✅
+- 1200 MHz ❌ (E4000 chip gap, narrow)
+- 1300-2100 MHz ✅ (continuous, covers AERO/GPS/Iridium cleanly)
+- 2200 MHz ❌ (top edge)
+
 ## In-progress work / open issues
 
 ### High-priority (next session start here)
