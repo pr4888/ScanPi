@@ -11,7 +11,7 @@ All scanpi nodes are autonomous services. **The pi/NUC fleet keeps running regar
 |---|---|---|
 | scanpi1 (Groton home) | krakenrf@100.99.6.75 (Tailscale) / 192.168.4.57 LAN / `scanpi.local` | scanpi-v3 on :8080, OP25 (watchdog), HackRF VHF, alerts, search (114k), geo (441 pins). RAK4631 Meshtastic bridge running. |
 | NUC (Groton home) | t4@100.93.25.6 (Tailscale) / 192.168.4.94 LAN | scanpi-v3 on :8090, OP25 (4012 calls/24h), HackRF UHF (462-468), YS1 (54k+ sweeps), dump1090 ADS-B (48 msg/sec, 15-23 aircraft). trunk-recorder installed but DISABLED. rtl_433 service has race bug. |
-| scanpi2 (Montville, dad's) | erika@100.91.90.37 (Tailscale) / 192.168.4.73 LAN / `scanpi.local` (his side) | **OFFLINE since ~earlier today.** tx>0 rx=0 = lost uplink. Needs physical power-cycle. |
+| scanpi2 (Montville, dad's) | erika@100.91.90.37 (Tailscale) / 192.168.4.73 LAN / `scanpi.local` (his side) | **✅ BACK ONLINE** (uptime 4h 20min as of 21:58 EDT — rebooted ~17:38). All 7 tools loaded, OP25 active, federation 3-node restored. |
 
 ## Fleet dashboard URLs (open in browser from workstation 248)
 
