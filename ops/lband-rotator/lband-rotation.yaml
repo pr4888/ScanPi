@@ -1,0 +1,52 @@
+# L-band SDR rotation config
+# Adapt for your fleet — add/remove slots, change durations, swap commands.
+# Each slot runs sequentially for `duration_min` then the next takes over.
+# The single RTL-SDR is hardware-time-shared (limit: one tune at a time).
+
+rtl_device: 1                       # NESDR #2 on NUC (XTR, E4000 tuner)
+mqtt_broker: "localhost"
+mqtt_root: "scanpi/nuc/lband"
+log_dir: "/var/log/lband"
+
+slots:
+  # Slot 1: Inmarsat AERO (JAERO covers ~1545-1547 MHz)
+  # Use center 1546 to catch all AERO sub-channels in 2 MHz BW.
+  # When JAERO is properly installed, replace `cmd` with the headless
+  # JAERO call. For now, we just capture IQ samples to file for
+  # post-processing.
+  - name: "inmarsat-aero"
+    center_hz: 1546000000
+    sample_rate: 2400000
+    duration_min: 240
+    cmd: "rtl_sdr -d 1 -f 1546000000 -s 2400000 -n 0 /var/log/lband/aero-iq.bin"
+    note: "IQ capture for later JAERO offline processing"
+
+  # Slot 2: Inmarsat STD-C (maritime SafetyNET) at ~1541 MHz
+  # Scytale-C or Tdoa-C decoders process this. For now: IQ capture.
+  - name: "inmarsat-stdc"
+    center_hz: 1541500000
+    sample_rate: 2400000
+    duration_min: 240
+    cmd: "rtl_sdr -d 1 -f 1541500000 -s 2400000 -n 0 /var/log/lband/stdc-iq.bin"
+    note: "IQ capture for later Scytale-C processing"
+
+  # Slot 3: Iridium passive sniff at 1626 MHz — REAL DECODER
+  # iridium-extractor (gr-iridium) produces decoded Iridium messages.
+  # Output: /var/log/lband/iridium-decoded.bits — feed to iridium-parser.py
+  # offline for human-readable msg dump.
+  - name: "iridium"
+    center_hz: 1626000000
+    sample_rate: 2400000
+    duration_min: 240
+    cmd: "iridium-extractor --rtlsdr-device-index 1 --rtlsdr-center 1626000000 --rtlsdr-sample-rate 2400000 --rtlsdr-gain 50 --multiprocessing-decoder 2 /var/log/lband/iridium-decoded.bits"
+    note: "Real Iridium decoder (gr-iridium installed 2026-05-26)"
+
+  # Slot 4: GPS L1 baseline (1575.42 MHz) — passive spectrum log
+  # Records spectrum to file via rtl_power. Useful for spoofing/jamming
+  # baseline characterization.
+  - name: "gps-baseline"
+    center_hz: 1575420000
+    sample_rate: 2048000
+    duration_min: 60
+    cmd: "rtl_power -d 1 -f 1574000000:1577000000:1k -i 10 -e 60m /var/log/lband/gps-spectrum.csv"
+    note: "Spectrum sweep for GPS jamming detection — 60min slot then rotate"

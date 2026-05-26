@@ -1,0 +1,17 @@
+[Unit]
+Description=L-band SDR rotator — time-slices NESDR #2 across multiple decoders
+After=network.target mosquitto.service
+
+[Service]
+Type=simple
+User=root
+Environment=LBAND_CONFIG=/etc/scanpi/lband-rotation.yaml
+ExecStart=/usr/local/bin/lband-rotator.py
+Restart=always
+RestartSec=15
+RuntimeDirectory=lband
+StandardOutput=append:/var/log/lband/rotator.log
+StandardError=append:/var/log/lband/rotator.log
+
+[Install]
+WantedBy=multi-user.target
