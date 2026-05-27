@@ -2400,6 +2400,7 @@ _LBAND_PAGE_HTML = r"""<!DOCTYPE html>
   <div class="panel">
     <h2>Decoder install status</h2>
     <div id="decoders">loading…</div>
+    <div id="jaero-vnc-info" style="margin-top:10px"></div>
     <div class="meta" style="margin-top:8px">Each decoder unlocks a band:<br>
     iridium-extractor → 1626 MHz Iridium short bursts<br>
     JAERO → 1545 MHz Inmarsat AERO ACARS<br>
@@ -2460,6 +2461,19 @@ async function load() {
     const path = info.path ? `<span class="meta"> (${info.path})</span>` : '';
     return `<div class="row"><span class="lbl">${name}</span><span class="val ${cls}">${txt}${path}</span></div>`;
   }).join("");
+
+  // JAERO VNC info
+  const vncEl = document.getElementById("jaero-vnc-info");
+  if (vncEl) {
+    if (d.jaero_vnc_running) {
+      const host = window.location.hostname;
+      vncEl.innerHTML = `<div class="row"><span class="lbl">JAERO VNC GUI</span><span class="val good">✓ running on port ${d.jaero_vnc_port}</span></div>
+        <div class="meta" style="margin-top:4px;color:var(--green)">Connect VNC viewer to <b style="color:var(--amber)">${host}:${d.jaero_vnc_port}</b> to use JAERO interactively.</div>`;
+    } else if (decs.JAERO && decs.JAERO.installed) {
+      vncEl.innerHTML = `<div class="row"><span class="lbl">JAERO VNC GUI</span><span class="val warn">✗ not running</span></div>
+        <div class="meta" style="margin-top:4px">Start with: <code>/opt/ScanPi/ops/lband-rotator/start-jaero-vnc.sh</code></div>`;
+    }
+  }
 
   // Iridium
   const iriHtml = [];
@@ -3324,15 +3338,31 @@ def create_app(registry: ToolRegistry, coordinator: SdrCoordinator) -> FastAPI:
         # Decoder install status
         for name, binary in [
             ("iridium-extractor", "iridium-extractor"),
-            ("JAERO", "JAERO"),
+            ("JAERO", "/home/t4/JAERO/JAERO/JAERO"),
             ("Scytale-C", "Scytale-C"),
             ("rtl_power", "rtl_power"),
             ("rtl_sdr", "rtl_sdr"),
         ]:
+            # If absolute path given, just check it exists; else use which
+            if binary.startswith("/"):
+                path = binary if _os.path.exists(binary) else None
+            else:
+                path = _shutil.which(binary)
             result["decoders"][name] = {
-                "installed": _shutil.which(binary) is not None,
-                "path": _shutil.which(binary),
+                "installed": path is not None,
+                "path": path,
             }
+        # Check if JAERO VNC server is running
+        try:
+            import subprocess
+            r = subprocess.run(["ss", "-tln"], capture_output=True, text=True, timeout=2)
+            if ":5910" in r.stdout:
+                result["jaero_vnc_running"] = True
+                result["jaero_vnc_port"] = 5910
+            else:
+                result["jaero_vnc_running"] = False
+        except Exception:
+            result["jaero_vnc_running"] = False
         # Iridium stats — tail of stats log if it exists
         try:
             stats_file = log_dir / "iridium-stats.log"
