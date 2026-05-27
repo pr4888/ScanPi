@@ -56,10 +56,14 @@ async function loadNav(){
   const dashClass = here === "/" ? "active" : "";
   const tunerClass = here === "/tuner" ? "active" : "";
   const insightsClass = here === "/insights" ? "active" : "";
+  const lbandClass = here === "/lband" ? "active" : "";
   const settingsClass = here === "/settings" ? "active" : "";
+  // L-band tab is OPTIONAL — only show if user enabled via localStorage
+  const showLband = localStorage.getItem("scanpi.show_lband_tab") === "1";
   nav.innerHTML = '<a href="/" class="'+dashClass+'">dashboard</a>' +
     '<a href="/tuner" class="'+tunerClass+'">tuner</a>' +
     '<a href="/insights" class="'+insightsClass+'">insights</a>' +
+    (showLband ? '<a href="/lband" class="'+lbandClass+'">l-band</a>' : '') +
     data.tools.map(t => {
       const active = here.startsWith("/tools/"+t.id);
       return '<a href="/tools/'+t.id+'/" class="'+(active?"active":"")+'">'+t.name+'</a>';
@@ -630,6 +634,16 @@ DASHBOARD_BODY = """
 <aside id="tools-drawer">
   <h3>Family Mesh — other nodes</h3>
   <div id="peer-links" style="margin-bottom:14px">Loading…</div>
+  <h3>Optional tabs</h3>
+  <div style="margin-bottom:14px;font-size:11px">
+    <label style="color:var(--green);cursor:pointer">
+      <input type="checkbox" id="opt-lband-tab" onchange="toggleLbandTab(this.checked)" style="accent-color:var(--green)">
+      L-band decode tab
+    </label>
+    <div style="color:var(--green-dim);font-size:10px;margin:2px 0 0 18px">
+      Iridium / Inmarsat AERO / STD-C / GPS decode pipeline status
+    </div>
+  </div>
   <h3>Customize dashboard</h3>
   <div id="customize-list">Loading…</div>
   <button id="customize-reset" style="font-size:10px;padding:3px 8px;background:transparent;border:1px solid var(--border);color:var(--amber);cursor:pointer;margin-top:8px;letter-spacing:1px">RESET TO DEFAULT</button>
@@ -807,6 +821,18 @@ async function renderTicker(){
 }
 setInterval(renderTicker, 4000);
 renderTicker();
+
+// Optional L-band tab toggle (persists via localStorage, nav re-renders next page load)
+function toggleLbandTab(on) {
+  localStorage.setItem("scanpi.show_lband_tab", on ? "1" : "0");
+  // reload nav immediately
+  loadNav();
+}
+// Init the checkbox state on load
+window.addEventListener("DOMContentLoaded", () => {
+  const cb = document.getElementById("opt-lband-tab");
+  if (cb) cb.checked = localStorage.getItem("scanpi.show_lband_tab") === "1";
+});
 
 // ── Peer-links panel — direct dashboard links to every other scanpi node
 async function renderPeerLinks(){
@@ -2316,6 +2342,148 @@ def _render_shell(title: str, body: str) -> str:
     return SHELL_HTML.replace("__TITLE__", title).replace("__BODY__", body)
 
 
+_LBAND_PAGE_HTML = r"""<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ScanPi :: L-band Decode</title>
+<link rel="stylesheet" href="/static/theme.css">
+<style>
+  body { font-family: ui-monospace,monospace; background: var(--bg); color: var(--green); margin:0; }
+  header { padding:10px 14px; border-bottom:1px solid var(--green-deep); background:var(--bg-panel); display:flex; justify-content:space-between; align-items:center; }
+  header h1 { margin:0; color:var(--green-glow); font-size:18px; letter-spacing:2px; }
+  header a { color:var(--amber); text-decoration:none; margin-left:12px; font-size:11px; }
+  main { padding:14px; display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+  @media (max-width:900px) { main { grid-template-columns:1fr; } }
+  .panel { background:var(--bg-panel); border:1px solid var(--border); padding:10px 12px; }
+  .panel h2 { margin:0 0 8px; color:var(--amber); font-size:11px; letter-spacing:2px; text-transform:uppercase; border-bottom:1px dashed var(--border); padding-bottom:6px; }
+  .row { display:flex; justify-content:space-between; padding:3px 0; font-size:12px; border-bottom:1px dotted #1a3a2a; }
+  .row .lbl { color:var(--green-dim); }
+  .row .val { color:var(--green); }
+  .row .val.good { color:var(--green-glow); }
+  .row .val.bad { color:#ff5e5e; }
+  .row .val.warn { color:var(--amber); }
+  .file-row { display:grid; grid-template-columns:1fr 80px 90px; gap:8px; font-size:11px; padding:2px 0; }
+  .file-row .name { color:var(--green); }
+  .file-row .size { color:var(--amber); text-align:right; }
+  .file-row .age { color:var(--green-dim); text-align:right; font-size:10px; }
+  .meta { color:var(--green-dim); font-size:10px; }
+  .total-banner { background:var(--bg-panel); border:1px solid var(--green-deep); padding:12px; margin:14px; display:flex; gap:30px; flex-wrap:wrap; }
+  .total-banner .stat { flex:1; min-width:120px; }
+  .total-banner .stat .n { font-size:28px; color:var(--green-glow); font-weight:bold; }
+  .total-banner .stat .lbl { font-size:10px; text-transform:uppercase; color:var(--amber-dim); }
+  .slot-now { font-size:13px; color:var(--green-glow); padding:8px; border:1px solid var(--green-deep); margin-top:8px; background:rgba(0,255,102,0.05); }
+</style>
+</head><body>
+<header>
+  <h1><span class="live-dot"></span>ScanPi :: L-BAND DECODE</h1>
+  <div>
+    <a href="/">← dashboard</a>
+    <a href="/insights">insights</a>
+    <a href="/tools/geo/">map</a>
+  </div>
+</header>
+
+<div class="total-banner">
+  <div class="stat"><div class="n" id="stat-iq-files">—</div><div class="lbl">IQ capture files</div></div>
+  <div class="stat"><div class="n" id="stat-iq-total">—</div><div class="lbl">total IQ size (GB)</div></div>
+  <div class="stat"><div class="n" id="stat-iridium">—</div><div class="lbl">Iridium frames decoded</div></div>
+  <div class="stat"><div class="n" id="stat-rotator">—</div><div class="lbl">rotator status</div></div>
+</div>
+
+<main>
+  <div class="panel" style="grid-column:1/-1">
+    <h2>Current rotator slot</h2>
+    <div class="slot-now" id="current-slot">loading…</div>
+    <div class="meta">L-band rotator time-slices NESDR #2 across decoders. Edit /etc/scanpi/lband-rotation.yaml to add your own.</div>
+  </div>
+
+  <div class="panel">
+    <h2>Decoder install status</h2>
+    <div id="decoders">loading…</div>
+    <div class="meta" style="margin-top:8px">Each decoder unlocks a band:<br>
+    iridium-extractor → 1626 MHz Iridium short bursts<br>
+    JAERO → 1545 MHz Inmarsat AERO ACARS<br>
+    Scytale-C → 1541 MHz Inmarsat STD-C SafetyNET<br>
+    rtl_power → spectrum baselines</div>
+  </div>
+
+  <div class="panel">
+    <h2>Iridium decode pipeline</h2>
+    <div id="iridium-status">loading…</div>
+    <div class="meta" style="margin-top:8px">Live decoder during iridium slot.
+    Decoded frames go to /var/log/lband/iridium-decoded.bits.
+    Process with iridium-parser.py for human-readable msgs.</div>
+  </div>
+
+  <div class="panel" style="grid-column:1/-1">
+    <h2>IQ capture / decoded files</h2>
+    <div class="file-row meta"><span>filename</span><span>size MB</span><span>age</span></div>
+    <div id="files">loading…</div>
+    <div class="meta" style="margin-top:8px">aero-iq.bin = raw Inmarsat AERO IQ (process with JAERO offline when installed).
+    stdc-iq.bin = raw Inmarsat STD-C IQ (process with Scytale-C).
+    gps-spectrum.csv = rtl_power baseline (heatmap.py).</div>
+  </div>
+</main>
+
+<script>
+function fmtAgo(ts) {
+  if (!ts) return "—";
+  const a = Date.now()/1000 - ts;
+  if (a < 60) return Math.floor(a) + "s";
+  if (a < 3600) return Math.floor(a/60) + "m";
+  if (a < 86400) return Math.floor(a/3600) + "h";
+  return Math.floor(a/86400) + "d";
+}
+async function load() {
+  let d;
+  try { d = await fetch("/api/lband").then(r => r.json()); }
+  catch (e) { document.getElementById("current-slot").textContent = "API unreachable"; return; }
+
+  // Banner stats
+  const files = d.files || [];
+  const iq = files.filter(f => f.name.endsWith(".bin") || f.name.endsWith(".bits"));
+  document.getElementById("stat-iq-files").textContent = iq.length;
+  const totalGB = (files.reduce((a,f) => a + f.size_mb, 0) / 1000).toFixed(2);
+  document.getElementById("stat-iq-total").textContent = totalGB;
+  document.getElementById("stat-iridium").textContent = d.iridium_decoded_frames || 0;
+  document.getElementById("stat-rotator").textContent = d.rotator_running ? "✓ active" : "✗ off";
+  document.getElementById("stat-rotator").style.color = d.rotator_running ? "var(--green-glow)" : "#ff5e5e";
+
+  // Current slot
+  document.getElementById("current-slot").textContent = d.current_slot || "(unknown — rotator may be idle)";
+
+  // Decoders
+  const decs = d.decoders || {};
+  document.getElementById("decoders").innerHTML = Object.entries(decs).map(([name, info]) => {
+    const cls = info.installed ? "good" : "bad";
+    const txt = info.installed ? "✓ installed" : "✗ NOT installed";
+    const path = info.path ? `<span class="meta"> (${info.path})</span>` : '';
+    return `<div class="row"><span class="lbl">${name}</span><span class="val ${cls}">${txt}${path}</span></div>`;
+  }).join("");
+
+  // Iridium
+  const iriHtml = [];
+  iriHtml.push(`<div class="row"><span class="lbl">decoded frames file</span><span class="val">${d.iridium_decoded_frames || 0} frames</span></div>`);
+  if (d.iridium_last_stats) {
+    iriHtml.push(`<div class="row"><span class="lbl">last stats</span><span class="val meta" style="font-size:10px">${d.iridium_last_stats}</span></div>`);
+  }
+  document.getElementById("iridium-status").innerHTML = iriHtml.join("");
+
+  // Files
+  document.getElementById("files").innerHTML = files.map(f => `
+    <div class="file-row">
+      <span class="name">${f.name}</span>
+      <span class="size">${f.size_mb.toFixed(1)}</span>
+      <span class="age">${fmtAgo(f.modified)} ago</span>
+    </div>`).join("");
+}
+load();
+setInterval(load, 15000);
+</script>
+</body></html>
+"""
+
+
 _INSIGHTS_PAGE_HTML = r"""<!DOCTYPE html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -3115,6 +3283,82 @@ def create_app(registry: ToolRegistry, coordinator: SdrCoordinator) -> FastAPI:
     def insights_page():
         """Renders the insights / analytics page."""
         return _INSIGHTS_PAGE_HTML
+
+    @app.get("/api/lband")
+    def own_lband():
+        """L-band SDR decode pipeline status — rotator state, IQ files,
+        decoder install status, sample of decoded output per decoder.
+        Powers the /lband tab. Reads from /var/log/lband/ and /run/lband/."""
+        import json as _json
+        import os as _os
+        import shutil as _shutil
+        import subprocess as _sp
+        from pathlib import Path
+        log_dir = Path("/var/log/lband")
+        result = {
+            "rotator_running": _os.system("systemctl is-active lband-rotator >/dev/null 2>&1") == 0,
+            "current_slot": None,
+            "files": [],
+            "decoders": {},
+        }
+        # Files in log dir
+        if log_dir.exists():
+            for f in sorted(log_dir.glob("*")):
+                try:
+                    st = f.stat()
+                    result["files"].append({
+                        "name": f.name,
+                        "size_mb": round(st.st_size / 1_000_000, 2),
+                        "modified": st.st_mtime,
+                    })
+                except Exception:
+                    pass
+        # Current rotator slot — from MQTT retain or last log line
+        try:
+            for line in reversed((log_dir / "rotator.log").read_text().splitlines()):
+                if "slot" in line and "freq=" in line:
+                    result["current_slot"] = line.strip()[:200]
+                    break
+        except Exception:
+            pass
+        # Decoder install status
+        for name, binary in [
+            ("iridium-extractor", "iridium-extractor"),
+            ("JAERO", "JAERO"),
+            ("Scytale-C", "Scytale-C"),
+            ("rtl_power", "rtl_power"),
+            ("rtl_sdr", "rtl_sdr"),
+        ]:
+            result["decoders"][name] = {
+                "installed": _shutil.which(binary) is not None,
+                "path": _shutil.which(binary),
+            }
+        # Iridium stats — tail of stats log if it exists
+        try:
+            stats_file = log_dir / "iridium-stats.log"
+            if stats_file.exists():
+                lines = stats_file.read_text().splitlines()
+                # Find last line with rate info
+                for line in reversed(lines):
+                    if "ok:" in line and "i:" in line:
+                        result["iridium_last_stats"] = line.strip()[:200]
+                        break
+        except Exception:
+            pass
+        # Decoded bits file size
+        try:
+            bits_file = log_dir / "iridium-decoded.bits"
+            if bits_file.exists():
+                lines = sum(1 for _ in bits_file.open())
+                result["iridium_decoded_frames"] = lines
+        except Exception:
+            pass
+        return result
+
+    @app.get("/lband", response_class=HTMLResponse)
+    def lband_page():
+        """L-band decode pipeline status + sample decoded output."""
+        return _LBAND_PAGE_HTML
 
     @app.get("/api/rf_activity")
     def own_rf_activity():
