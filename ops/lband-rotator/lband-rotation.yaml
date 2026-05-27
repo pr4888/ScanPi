@@ -38,7 +38,7 @@ slots:
     center_hz: 1626000000
     sample_rate: 1024000
     duration_min: 240
-    cmd: "iridium-extractor -c 1626000000 -r 1024000 -f rtl -D 4 -o /var/log/lband/iridium-decoded.bits"
+    cmd: "iridium-extractor /etc/scanpi/iridium.conf > /var/log/lband/iridium-decoded.bits 2>>/var/log/lband/iridium-stats.log"
     note: "Real Iridium decoder (gr-iridium installed 2026-05-26)"
 
   # Slot 4: GPS L1 baseline (1575.42 MHz) — passive spectrum log
