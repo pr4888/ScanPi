@@ -55,9 +55,11 @@ async function loadNav(){
   const nav = document.getElementById("nav");
   const dashClass = here === "/" ? "active" : "";
   const tunerClass = here === "/tuner" ? "active" : "";
+  const insightsClass = here === "/insights" ? "active" : "";
   const settingsClass = here === "/settings" ? "active" : "";
   nav.innerHTML = '<a href="/" class="'+dashClass+'">dashboard</a>' +
     '<a href="/tuner" class="'+tunerClass+'">tuner</a>' +
+    '<a href="/insights" class="'+insightsClass+'">insights</a>' +
     data.tools.map(t => {
       const active = here.startsWith("/tools/"+t.id);
       return '<a href="/tools/'+t.id+'/" class="'+(active?"active":"")+'">'+t.name+'</a>';
@@ -2314,6 +2316,229 @@ def _render_shell(title: str, body: str) -> str:
     return SHELL_HTML.replace("__TITLE__", title).replace("__BODY__", body)
 
 
+_INSIGHTS_PAGE_HTML = r"""<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ScanPi :: Insights</title>
+<link rel="stylesheet" href="/static/theme.css">
+<style>
+  body { font-family: ui-monospace,monospace; background: var(--bg); color: var(--green); margin:0; padding:0; }
+  header { padding:10px 14px; border-bottom: 1px solid var(--green-deep); background: var(--bg-panel); display: flex; justify-content:space-between; align-items:center; }
+  header h1 { margin:0; color: var(--green-glow); font-size: 18px; letter-spacing:2px; }
+  header a { color: var(--amber); text-decoration:none; margin-left: 12px; font-size: 11px; }
+  main { padding: 14px; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .panel { background: var(--bg-panel); border:1px solid var(--border); padding: 10px 12px; }
+  .panel h2 { margin:0 0 8px; color: var(--amber); font-size:11px; letter-spacing:2px; text-transform:uppercase; border-bottom: 1px dashed var(--border); padding-bottom:6px; }
+  .row { display: flex; justify-content: space-between; align-items: center; padding: 2px 0; font-size: 12px; border-bottom: 1px dotted #1a3a2a; }
+  .row .label { color: var(--green); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-right: 8px; }
+  .row .count { color: var(--amber); font-weight: bold; margin-left: 8px; min-width: 60px; text-align: right; }
+  .bar { background: var(--green-deep); height: 6px; margin-top: 2px; transition: width 0.4s ease; }
+  .heatmap { display: grid; grid-template-columns: repeat(24, 1fr); gap: 1px; margin-top:4px; }
+  .heatmap .hr { height: 22px; display:flex; align-items:center; justify-content:center; font-size: 8px; color: #000; background: rgba(0, 255, 102, 0.05); }
+  .hrlabels { display: grid; grid-template-columns: repeat(24, 1fr); gap:1px; font-size: 8px; color: var(--green-dim); margin-top: 2px; text-align:center; }
+  .controls { display: flex; gap: 8px; align-items: center; }
+  .controls select { background: var(--bg); color: var(--green); border: 1px solid var(--border); font-family: inherit; padding: 3px 6px; font-size: 11px; }
+  .alert-row { display: grid; grid-template-columns: 65px 70px 1fr; gap: 8px; padding: 4px 0; font-size: 11px; border-bottom: 1px dotted #1a3a2a; }
+  .alert-row .sev { font-weight: bold; }
+  .alert-row .sev.critical { color: #ff5e5e; }
+  .alert-row .sev.high { color: #ffb347; }
+  .alert-row .sev.medium { color: #ffd25e; }
+  .alert-row .sev.low { color: var(--green-dim); }
+  .badge { font-size: 9px; padding: 1px 5px; border:1px solid var(--border); margin-right:4px; }
+  .word-cloud { line-height: 1.8; }
+  .word-cloud .w { display: inline-block; margin: 0 5px; color: var(--green); }
+  .word-cloud .w.s1 { font-size: 11px; opacity:0.5; }
+  .word-cloud .w.s2 { font-size: 13px; opacity:0.7; }
+  .word-cloud .w.s3 { font-size: 15px; color: var(--amber-dim); }
+  .word-cloud .w.s4 { font-size: 18px; color: var(--amber); font-weight:bold; }
+  .word-cloud .w.s5 { font-size: 22px; color: var(--green-glow); font-weight: bold; }
+  .meta { color: var(--green-dim); font-size: 10px; margin-top: 4px; }
+  .total-banner { background: var(--bg-panel); border:1px solid var(--green-deep); padding: 12px; margin: 14px; display: flex; gap: 30px; flex-wrap: wrap; }
+  .total-banner .stat { flex: 1; min-width: 120px; }
+  .total-banner .stat .n { font-size: 28px; color: var(--green-glow); font-weight: bold; }
+  .total-banner .stat .lbl { font-size: 10px; letter-spacing:1px; text-transform:uppercase; color: var(--amber-dim); }
+</style>
+</head><body>
+<header>
+  <h1><span class="live-dot"></span>ScanPi :: INSIGHTS</h1>
+  <div class="controls">
+    <a href="/">← dashboard</a>
+    <a href="/tools/geo/">map</a>
+    <label style="color: var(--amber-dim); font-size:10px">window:
+      <select id="window-select" onchange="window.location='?h='+this.value">
+        <option value="1">1h</option>
+        <option value="24" selected>24h</option>
+        <option value="168">7d</option>
+        <option value="720">30d</option>
+        <option value="0">all time</option>
+      </select>
+    </label>
+  </div>
+</header>
+
+<div class="total-banner">
+  <div class="stat"><div class="n" id="stat-calls">—</div><div class="lbl">P25 calls</div></div>
+  <div class="stat"><div class="n" id="stat-tgs">—</div><div class="lbl">unique TGs</div></div>
+  <div class="stat"><div class="n" id="stat-rids">—</div><div class="lbl">unique RIDs</div></div>
+  <div class="stat"><div class="n" id="stat-alerts">—</div><div class="lbl">alerts fired</div></div>
+  <div class="stat"><div class="n" id="stat-words">—</div><div class="lbl">words transcribed</div></div>
+</div>
+
+<main>
+  <div class="panel">
+    <h2>Top talkgroups</h2>
+    <div id="top-tgs">loading…</div>
+  </div>
+
+  <div class="panel">
+    <h2>Activity by hour of day (local)</h2>
+    <div class="heatmap" id="hourly-heat"></div>
+    <div class="hrlabels" id="hourly-labels"></div>
+    <div class="meta">Brightness = call volume. Peak hours show when this band is busiest.</div>
+  </div>
+
+  <div class="panel">
+    <h2>Watchlist alert leaderboard</h2>
+    <div id="alert-board">loading…</div>
+  </div>
+
+  <div class="panel">
+    <h2>Recent alerts</h2>
+    <div id="recent-alerts">loading…</div>
+  </div>
+
+  <div class="panel">
+    <h2>Top active radios (RID)</h2>
+    <div id="top-rids">loading…</div>
+  </div>
+
+  <div class="panel">
+    <h2>Frequency hotspots</h2>
+    <div id="top-freqs">loading…</div>
+  </div>
+
+  <div class="panel">
+    <h2>Category breakdown</h2>
+    <div id="categories">loading…</div>
+  </div>
+
+  <div class="panel">
+    <h2>Geo hotspots (most-mentioned places)</h2>
+    <div id="geo-hotspots">loading…</div>
+  </div>
+
+  <div class="panel" style="grid-column: 1 / -1">
+    <h2>Top transcript words (word cloud)</h2>
+    <div class="word-cloud" id="word-cloud">loading…</div>
+    <div class="meta">Stopwords filtered. Larger = more frequent. Reveals what dispatch is actually talking about.</div>
+  </div>
+</main>
+
+<script>
+const params = new URLSearchParams(location.search);
+const hParam = params.get("h") || "24";
+document.getElementById("window-select").value = hParam;
+
+function fmtAgo(ts) {
+  if (!ts) return "—";
+  const a = Date.now()/1000 - ts;
+  if (a < 60) return Math.floor(a) + "s";
+  if (a < 3600) return Math.floor(a/60) + "m";
+  if (a < 86400) return Math.floor(a/3600) + "h";
+  return Math.floor(a/86400) + "d";
+}
+function bar(items, key="count", label="label", limit=15) {
+  if (!items || items.length === 0) return '<div class="meta">(no data)</div>';
+  const max = Math.max(...items.map(i => i[key] || 0));
+  return items.slice(0, limit).map(i => {
+    const pct = max > 0 ? (i[key] / max * 100).toFixed(0) : 0;
+    const lbl = i[label] !== undefined ? i[label] : (i.tg_name || i.rid || i.word || i.freq_mhz || "?");
+    return '<div class="row"><span class="label">' + escapeHtml(String(lbl)) + '</span><span class="count">' + i[key] + '</span></div>'
+         + '<div class="bar" style="width:' + pct + '%"></div>';
+  }).join('');
+}
+function escapeHtml(s) {
+  if (s == null) return '';
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+async function load() {
+  const r = await fetch("/api/insights?window_h=" + hParam);
+  const d = await r.json();
+
+  document.getElementById("stat-calls").textContent = d.total_calls || 0;
+  document.getElementById("stat-tgs").textContent = (d.top_tgs || []).length === 15 ? "15+" : (d.top_tgs || []).length;
+  document.getElementById("stat-rids").textContent = (d.top_rids || []).length === 10 ? "10+" : (d.top_rids || []).length;
+  const alertTotal = (d.alert_severities || []).reduce((a, b) => a + b.count, 0);
+  document.getElementById("stat-alerts").textContent = alertTotal;
+  const wordTotal = (d.top_words || []).reduce((a, b) => a + b.count, 0);
+  document.getElementById("stat-words").textContent = wordTotal.toLocaleString();
+
+  // Top TGs
+  document.getElementById("top-tgs").innerHTML = bar(d.top_tgs || [], "count", "tg_name", 15);
+
+  // Hourly heatmap
+  const hourly = {};
+  (d.hourly || []).forEach(h => hourly[h.hour] = h.count);
+  const maxHour = Math.max(...Object.values(hourly), 1);
+  let heatHtml = '', lblHtml = '';
+  for (let h = 0; h < 24; h++) {
+    const c = hourly[h] || 0;
+    const intensity = c / maxHour;
+    const color = 'rgba(0,255,102,' + (0.05 + intensity * 0.85) + ')';
+    heatHtml += '<div class="hr" style="background:' + color + '" title="' + h + ':00 — ' + c + ' calls">' + (c > 0 ? c : '') + '</div>';
+    lblHtml += '<div>' + h + '</div>';
+  }
+  document.getElementById("hourly-heat").innerHTML = heatHtml;
+  document.getElementById("hourly-labels").innerHTML = lblHtml;
+
+  // Alert leaderboard
+  document.getElementById("alert-board").innerHTML = (d.watchlist_leaderboard || []).map(a => {
+    return '<div class="row"><span class="label">' + escapeHtml(a.rule) + (a.last_hit_ts ? ' <span class="meta">(' + fmtAgo(a.last_hit_ts) + ' ago)</span>' : '') + '</span><span class="count">' + a.hits + '</span></div>';
+  }).join('') || '<div class="meta">(no watchlist hits)</div>';
+
+  // Recent alerts
+  document.getElementById("recent-alerts").innerHTML = (d.recent_alerts || []).map(a => {
+    return '<div class="alert-row">'
+         + '<span class="meta">' + fmtAgo(a.ts) + ' ago</span>'
+         + '<span class="sev ' + (a.severity || 'low') + '">' + (a.severity || '?').toUpperCase() + '</span>'
+         + '<span>' + escapeHtml(a.text || '') + (a.rules ? ' <span class="meta">[' + escapeHtml(a.rules) + ']</span>' : '') + '</span>'
+         + '</div>';
+  }).join('') || '<div class="meta">(no recent alerts)</div>';
+
+  // Top RIDs
+  document.getElementById("top-rids").innerHTML = bar(d.top_rids || [], "count", "rid", 10);
+
+  // Top freqs (format MHz)
+  document.getElementById("top-freqs").innerHTML = bar((d.top_freqs || []).map(f => ({...f, label: f.freq_mhz + ' MHz'})), "count", "label", 12);
+
+  // Categories
+  document.getElementById("categories").innerHTML = bar(d.categories || [], "count", "category", 10);
+
+  // Geo hotspots
+  document.getElementById("geo-hotspots").innerHTML = bar(d.geo_hotspots || [], "count", "label", 15);
+
+  // Word cloud (size by frequency)
+  const words = d.top_words || [];
+  if (words.length === 0) {
+    document.getElementById("word-cloud").innerHTML = '<div class="meta">(no transcribed words in this window)</div>';
+  } else {
+    const max = words[0].count;
+    document.getElementById("word-cloud").innerHTML = words.map(w => {
+      const size = Math.max(1, Math.min(5, Math.ceil(w.count / max * 5)));
+      return '<span class="w s' + size + '" title="' + w.count + ' occurrences">' + escapeHtml(w.word) + '</span>';
+    }).join('');
+  }
+}
+load();
+setInterval(load, 60000);
+</script>
+</body></html>
+"""
+
+
+
 def create_app(registry: ToolRegistry, coordinator: SdrCoordinator) -> FastAPI:
     from fastapi.staticfiles import StaticFiles
     app = FastAPI(title="ScanPi")
@@ -2741,6 +2966,155 @@ def create_app(registry: ToolRegistry, coordinator: SdrCoordinator) -> FastAPI:
             "lat": center[0] if len(center) > 0 else None,
             "lon": center[1] if len(center) > 1 else None,
         }
+
+    @app.get("/api/insights")
+    def own_insights(window_h: float = 24.0):
+        """Aggregate learnings from this node's historical data — top TGs,
+        top RIDs, hourly activity, alert leaderboard, severity distribution,
+        most-mentioned locations. Powers the /insights page.
+
+        window_h limits to the last N hours (default 24). Set to 0 for all-time.
+        """
+        import sqlite3 as _sql
+        import time as _time
+        import os as _os
+        from collections import Counter
+        result = {"window_h": window_h, "now": _time.time()}
+
+        # Resolve DB paths (scanpi default is ~/scanpi/<name>.db)
+        from pathlib import Path
+        scanpi_root = Path(_os.path.expanduser("~/scanpi"))
+        op25_db = scanpi_root / "op25.db"
+        alerts_db = scanpi_root / "alerts.db"
+        geo_db = scanpi_root / "geo.db"
+
+        cutoff = (_time.time() - window_h * 3600) if window_h > 0 else 0.0
+        win_clause = "WHERE start_ts >= ?" if window_h > 0 else "WHERE 1"
+        win_args = (cutoff,) if window_h > 0 else ()
+
+        # ---- P25 stats ----
+        try:
+            c = _sql.connect(f"file:{op25_db}?mode=ro", uri=True)
+            c.row_factory = _sql.Row
+            # Total calls in window
+            total = c.execute(f"SELECT COUNT(*) FROM p25_calls {win_clause}", win_args).fetchone()[0]
+            result["total_calls"] = total
+            # Top TGs
+            rows = c.execute(
+                f"SELECT tgid, tg_name, COUNT(*) as n FROM p25_calls {win_clause} "
+                f"GROUP BY tgid ORDER BY n DESC LIMIT 15", win_args
+            ).fetchall()
+            result["top_tgs"] = [{"tgid": r["tgid"], "tg_name": r["tg_name"] or f"TG-{r['tgid']}",
+                                  "count": r["n"]} for r in rows]
+            # Top RIDs (radios)
+            rows = c.execute(
+                f"SELECT rid, COUNT(*) as n FROM p25_calls {win_clause} AND rid > 0 "
+                f"GROUP BY rid ORDER BY n DESC LIMIT 10", win_args
+            ).fetchall()
+            result["top_rids"] = [{"rid": r["rid"], "count": r["n"]} for r in rows]
+            # Category distribution
+            rows = c.execute(
+                f"SELECT COALESCE(category,'other') as cat, COUNT(*) as n FROM p25_calls "
+                f"{win_clause} GROUP BY cat ORDER BY n DESC", win_args
+            ).fetchall()
+            result["categories"] = [{"category": r["cat"], "count": r["n"]} for r in rows]
+            # Hourly heatmap (call counts per hour-of-day, 24 buckets)
+            rows = c.execute(
+                f"SELECT CAST(strftime('%H', start_ts, 'unixepoch', 'localtime') AS INT) as h, "
+                f"COUNT(*) as n FROM p25_calls {win_clause} GROUP BY h ORDER BY h", win_args
+            ).fetchall()
+            result["hourly"] = [{"hour": r["h"], "count": r["n"]} for r in rows]
+            # Frequency distribution (control channels + voice)
+            rows = c.execute(
+                f"SELECT freq_mhz, COUNT(*) as n FROM p25_calls {win_clause} "
+                f"GROUP BY freq_mhz ORDER BY n DESC LIMIT 12", win_args
+            ).fetchall()
+            result["top_freqs"] = [{"freq_mhz": r["freq_mhz"], "count": r["n"]} for r in rows]
+            # Top transcript keywords (simple word frequency, skipping fillers)
+            STOP = set(("the a an i you he she it we they to of for on in at and or but is "
+                        "are was were be been have has had do does did will would can could "
+                        "this that these those my your his her its our their me him us them "
+                        "with from by as so if not no yes okay ok yeah uh um").split())
+            text_rows = c.execute(
+                f"SELECT transcript FROM p25_calls {win_clause} AND transcript IS NOT NULL "
+                f"AND length(transcript) > 5 LIMIT 5000", win_args
+            ).fetchall()
+            wc = Counter()
+            for r in text_rows:
+                for word in (r["transcript"] or "").lower().split():
+                    w = "".join(ch for ch in word if ch.isalnum())
+                    if w and len(w) >= 3 and w not in STOP and not w.isdigit():
+                        wc[w] += 1
+            result["top_words"] = [{"word": w, "count": n} for w, n in wc.most_common(30)]
+            # Alert kinds within OP25 calls
+            rows = c.execute(
+                f"SELECT alert_kind, COUNT(*) as n FROM p25_calls {win_clause} "
+                f"AND alert_kind IS NOT NULL AND alert_kind != '' "
+                f"GROUP BY alert_kind ORDER BY n DESC", win_args
+            ).fetchall()
+            result["op25_alert_kinds"] = [{"kind": r["alert_kind"], "count": r["n"]} for r in rows]
+            c.close()
+        except Exception as e:
+            result["op25_error"] = str(e)[:120]
+
+        # ---- Alerts watchlist stats ----
+        try:
+            c = _sql.connect(f"file:{alerts_db}?mode=ro", uri=True)
+            c.row_factory = _sql.Row
+            rows = c.execute(
+                "SELECT rule_name, hit_count, last_hit_ts FROM watchlist_history "
+                "ORDER BY hit_count DESC LIMIT 20"
+            ).fetchall()
+            result["watchlist_leaderboard"] = [
+                {"rule": r["rule_name"], "hits": r["hit_count"],
+                 "last_hit_ts": r["last_hit_ts"]} for r in rows
+            ]
+            # Severity distribution in window
+            rows = c.execute(
+                "SELECT severity, COUNT(*) as n FROM alerts WHERE ts >= ? "
+                "GROUP BY severity ORDER BY n DESC",
+                (cutoff,)
+            ).fetchall() if window_h > 0 else c.execute(
+                "SELECT severity, COUNT(*) as n FROM alerts GROUP BY severity ORDER BY n DESC"
+            ).fetchall()
+            result["alert_severities"] = [{"severity": r["severity"], "count": r["n"]} for r in rows]
+            # Recent alerts (most recent 15)
+            rows = c.execute(
+                "SELECT ts, source, severity, rules_matched, transcript FROM alerts "
+                "ORDER BY ts DESC LIMIT 15"
+            ).fetchall()
+            result["recent_alerts"] = [
+                {"ts": r["ts"], "source": r["source"], "severity": r["severity"],
+                 "rules": r["rules_matched"], "text": (r["transcript"] or "")[:140]}
+                for r in rows
+            ]
+            c.close()
+        except Exception as e:
+            result["alerts_error"] = str(e)[:120]
+
+        # ---- Geo pin hotspots ----
+        try:
+            c = _sql.connect(f"file:{geo_db}?mode=ro", uri=True)
+            c.row_factory = _sql.Row
+            rows = c.execute(
+                "SELECT COALESCE(label, '?') as label, COUNT(*) as n FROM pins "
+                f"WHERE ts >= ? GROUP BY label ORDER BY n DESC LIMIT 15",
+                (cutoff,)
+            ).fetchall() if window_h > 0 else c.execute(
+                "SELECT COALESCE(label, '?') as label, COUNT(*) as n FROM pins "
+                "GROUP BY label ORDER BY n DESC LIMIT 15"
+            ).fetchall()
+            result["geo_hotspots"] = [{"label": r["label"], "count": r["n"]} for r in rows]
+            c.close()
+        except Exception as e:
+            result["geo_error"] = str(e)[:120]
+
+        return result
+
+    @app.get("/insights", response_class=HTMLResponse)
+    def insights_page():
+        """Renders the insights / analytics page."""
+        return _INSIGHTS_PAGE_HTML
 
     @app.get("/api/rf_activity")
     def own_rf_activity():
