@@ -244,12 +244,15 @@ def validate_profile(prof: Profile) -> None:
         # complex frequency offset center + (i - M/2) * chan_bw (after the
         # GR convention applies a fft-shift to put DC in the middle).
         rel = ch.freq_hz - prof.sdr.center_hz       # signed offset from center (Hz)
-        # Map [-sr/2, sr/2) to bin index [0, M) where bin M/2 is DC.
-        bin_idx = int(round(rel / chan_bw)) + (M // 2)
-        bin_idx = bin_idx % M
+        # GR pfb.channelizer_ccf outputs are in NATURAL FFT order: output 0 =
+        # DC, outputs 1..M/2-1 = +k*chan_bw, outputs M/2..M-1 wrap to negative
+        # offsets ((k-M)*chan_bw). No fft-shift. The old "+ M//2" pointed every
+        # channel sr/2 (16 bins) off target — structurally deaf since birth.
+        bin_idx = int(round(rel / chan_bw)) % M
         ch.output_index = bin_idx
         # Residual: where exactly inside the bin the channel center sits.
-        center_of_bin_hz = (bin_idx - (M // 2)) * chan_bw
+        signed_k = bin_idx if bin_idx < (M // 2) else bin_idx - M
+        center_of_bin_hz = signed_k * chan_bw
         ch.bin_offset_hz = float(rel - center_of_bin_hz)
 
     log.debug("profile %s validated: %d channels, %d Hz/channel, sr=%d",

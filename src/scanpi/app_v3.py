@@ -421,6 +421,12 @@ def run_v3(host: str = "0.0.0.0", port: int = 8080,
     except Exception:
         log.exception("GeoTool failed to register; skipping")
 
+    try:
+        from .tools.fleet import FleetTool
+        registry.register(FleetTool(config={"data_dir": str(data_dir)}))
+    except Exception:
+        log.exception("FleetTool failed to register; skipping")
+
     # ---- v0.4.0 tools — SDR-holding (HackRF, sdr_device=200) ----
     # Guarded heavily because GR import + HackRF presence are both optional.
     try:

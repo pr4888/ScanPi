@@ -221,7 +221,10 @@ def build_top_block(prof: Profile, on_audio: dict | None = None,
                     src.set_gain(val, "LNA")
                 elif k == "vga" or k == "if" or k == "bb":
                     src.set_gain(val, "BB")  # HackRF baseband gain is the VGA stage
-        src.set_bandwidth(sr * 0.75)  # internal IF bandwidth
+        # 0.75*sr rolled off the span edges (e.g. NOAA 162.55 / GROTON_FIRE
+        # 151.295 at ±5.6 MHz of a 12 Msps tune). PFB bins provide the
+        # per-channel selectivity; keep the IF nearly open.
+        src.set_bandwidth(int(sr * 0.92))  # internal IF bandwidth
         head = src
 
     # ---- PFB channelizer ----
@@ -261,6 +264,16 @@ def build_top_block(prof: Profile, on_audio: dict | None = None,
             rot = blocks.rotator_cc(phase_inc)
             tb.connect((ch, idx), rot)
             last_complex = (rot, 0)
+
+        # Channel-selection LPF BEFORE squelch/probe. pwr_squelch on the raw
+        # 375 kHz bin dilutes a ~16 kHz channel by ~10*log10(bin_bw/ch_bw) ≈ 14 dB —
+        # a weak-but-real signal (NOAA at floor+10 dB) could never open it.
+        sel_cut = min(spec.bw_hz / 2.0, chan_bw / 2.0 * 0.9)
+        sel_taps = gr_filter.firdes.low_pass(
+            1.0, chan_bw, sel_cut, max(spec.bw_hz * 0.5, 4_000.0))
+        sel = gr_filter.fir_filter_ccf(1, sel_taps)
+        tb.connect(last_complex, sel)
+        last_complex = (sel, 0)
 
         # Squelch on complex baseband (gates with zeros below threshold).
         squelch = analog.pwr_squelch_cc(spec.squelch_db, 0.05, 0, False)
