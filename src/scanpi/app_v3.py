@@ -51,7 +51,14 @@ async function loadNav(){
   nav.innerHTML = '<a href="/" class="'+dashClass+'">dashboard</a>' +
     data.tools.map(t => {
       const active = here.startsWith("/tools/"+t.id);
-      return '<a href="/tools/'+t.id+'/" class="'+(active?"active":"")+'">'+t.name+'</a>';
+      // Grey tabs that advertise capability but aren't PRODUCING (availability, not
+      // registration — the "useless tabs" fix). liveness comes from manifest v1.1.
+      const live = t.liveness;
+      const dead = (live === "DEAF" || live === "no-data" || live === "stopped");
+      const dot = live === "DEAF" ? " ⚠" : (dead ? " ·" : "");
+      const style = dead ? ' style="opacity:.45"' : '';
+      const title = live ? ('liveness: '+live) : '';
+      return '<a href="/tools/'+t.id+'/" class="'+(active?"active":"")+'"'+style+' title="'+title+'">'+t.name+dot+'</a>';
     }).join("") +
     '<a href="/settings" class="'+settingsClass+'">settings</a>';
 }
@@ -281,16 +288,41 @@ def create_app(registry: ToolRegistry, coordinator: SdrCoordinator) -> FastAPI:
 
     @app.get("/api/tools")
     def list_tools():
+        # Node Contract manifest (schema v1.1). Backward-compatible: every old field
+        # (id/name/needs_sdr/status/summary) is preserved; new fields are additive.
+        import socket, time as _t
+
+        def _liveness(t, st):
+            # Canary (decision D-003): is this tool actually PRODUCING, or just "running"?
+            # Turns silent failure ("process up, work zero") into a first-class visible state.
+            if not t.needs_sdr:
+                return "n/a"
+            if not st.running:
+                return "stopped"
+            la = st.last_activity_ts
+            if la is None:
+                return "no-data"
+            exp = getattr(t, "expected_rate_per_min", None) or 0.5
+            thresh = max(120.0, (60.0 / exp) * 10)  # ~10 missed intervals, floor 120s
+            return "live" if (_t.time() - la) < thresh else "DEAF"
+
+        tools = []
+        for t in registry.all():
+            st = t.status()
+            tools.append({
+                "id": t.id, "name": t.name, "description": t.description,
+                "needs_sdr": t.needs_sdr,
+                "sdr": (t.sdr_id if t.needs_sdr else None),
+                "data_types": list(getattr(t, "data_types", []) or []),
+                "data_endpoints": dict(getattr(t, "data_endpoints", {}) or {}),
+                "liveness": _liveness(t, st),
+                "status": _status_dict(st),
+                "summary": t.summary(),
+            })
         return {
-            "tools": [
-                {
-                    "id": t.id, "name": t.name, "description": t.description,
-                    "needs_sdr": t.needs_sdr,
-                    "status": _status_dict(t.status()),
-                    "summary": t.summary(),
-                }
-                for t in registry.all()
-            ]
+            "schema_version": "1.1",
+            "node": {"id": socket.gethostname(), "ts": _t.time()},
+            "tools": tools,
         }
 
     @app.get("/api/coordinator/status")

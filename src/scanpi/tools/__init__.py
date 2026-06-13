@@ -41,6 +41,14 @@ class Tool(ABC):
     description: str = ""
     #: True if this tool holds the SDR exclusively while running.
     needs_sdr: bool = False
+    #: Node Contract (v1.1): stream endpoints for fleet merge, e.g.
+    #: {"recent": "/tools/<id>/api/recent"}. Empty = merge falls back to its builtin map.
+    data_endpoints: dict[str, str] = {}
+    #: Node Contract (v1.1): data types this tool produces, e.g. ["calls"].
+    data_types: list[str] = []
+    #: Node Contract (v1.1): expected events/min when healthy AND active (None = unknown).
+    #: Drives the liveness/canary check that turns "process up, work zero" into a visible state.
+    expected_rate_per_min: float | None = None
 
     def __init__(self, config: dict | None = None):
         self.config = config or {}
@@ -52,6 +60,19 @@ class Tool(ABC):
         coordinator. Defaults to 0 (the sole SDR on most systems).
         """
         return int(self.config.get("sdr_device", 0))
+
+    @property
+    def sdr_serial(self) -> str | None:
+        """Stable SDR identity (decision D-002). When set, the tool binds by SERIAL
+        (USB-move-proof) instead of device index. Configure `sdr_serial` in the tool's
+        config; program dongles with `rtl_eeprom -s <id>` so serials are unique
+        (factory default is 00000001 for ALL of them — useless as identity)."""
+        return self.config.get("sdr_serial")
+
+    @property
+    def sdr_id(self) -> str:
+        """Stable SDR id for arbitration + the manifest: serial if known, else idx:<n>."""
+        return f"serial:{self.sdr_serial}" if self.sdr_serial else f"idx:{self.sdr_device_index}"
 
     @abstractmethod
     def start(self) -> None:
