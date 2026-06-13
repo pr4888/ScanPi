@@ -110,6 +110,7 @@ class SdrCoordinator:
                     except Exception:
                         log.exception("stop failed on %s", cur)
             log.info("activating %s (device %d)", tool_id, device)
+            self._reset_sdr(tool)  # clear a wedged RTL USB state first (silent-USB-failure fix)
             tool.start()
             self._active_by_device[device] = tool_id
             self._save_state()
@@ -139,6 +140,56 @@ class SdrCoordinator:
                         break
             self._save_state()
             self._save_state()
+
+    # --- SDR USB hygiene -------------------------------------------------
+
+    def _reset_sdr(self, tool) -> None:
+        """Best-effort USB reset of a tool's RTL-SDR before it claims the device.
+
+        Addresses the silent-USB-failure class observed on the fleet: a dongle
+        that's detected but 'Failed to open' after USB re-enumeration / stale
+        (deleted) handles. Resets by configured serial when known (decision
+        D-002), else every Realtek RTL2832 (0bda). Non-fatal — if the service
+        lacks usbfs write access it logs and continues (start proceeds anyway).
+
+        Deployment note: needs write access to /dev/bus/usb/*. Grant via a udev
+        rule  SUBSYSTEM=="usb", ATTR{idVendor}=="0bda", MODE="0666"  (the standard
+        RTL-SDR rule), run the service as root, or wrap usbreset in sudoers.
+        """
+        if not getattr(tool, "needs_sdr", False):
+            return
+        try:
+            import os
+            import fcntl
+            import glob
+            USBDEVFS_RESET = ord("U") << 8 | 20
+            want_serial = getattr(tool, "sdr_serial", None)
+            for d in glob.glob("/sys/bus/usb/devices/*"):
+                try:
+                    if open(d + "/idVendor").read().strip() != "0bda":
+                        continue
+                except OSError:
+                    continue
+                if want_serial:
+                    try:
+                        if open(d + "/serial").read().strip() != want_serial:
+                            continue
+                    except OSError:
+                        continue  # can't read serial -> skip when a serial was requested
+                try:
+                    busnum = int(open(d + "/busnum").read())
+                    devnum = int(open(d + "/devnum").read())
+                    path = f"/dev/bus/usb/{busnum:03d}/{devnum:03d}"
+                    fd = os.open(path, os.O_WRONLY)
+                    try:
+                        fcntl.ioctl(fd, USBDEVFS_RESET, 0)
+                        log.info("pre-claim USB reset of RTL %s for %s", path, tool.id)
+                    finally:
+                        os.close(fd)
+                except (OSError, PermissionError) as e:
+                    log.warning("RTL USB reset skipped for %s (%s) — grant usbfs access", tool.id, e)
+        except Exception:
+            log.exception("sdr reset helper error (non-fatal)")
 
     # --- persistence -----------------------------------------------------
 
